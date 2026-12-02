@@ -11,7 +11,8 @@ Safety model (JBL safe mode, docs/SAFETY.md):
   * nothing is ever started automatically.
 
 A small supervisor process owns pw-loopback.  The CLI talks to it through a state file
-and signals (SIGHUP: re-read volume, SIGUSR1: panic, SIGTERM: ramp down and exit).
+and signals (SIGHUP: re-read volume, SIGUSR1: panic, SIGUSR2: move to another output,
+SIGTERM: ramp down and exit).
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from .. import paths
 from . import pipewire as pw
 
 STATE = paths.RUNTIME / "monitor.json"
+COMMAND = paths.RUNTIME / "monitor-cmd.json"  # CLI -> supervisor requests (the state file is supervisor-owned)
 PLAYBACK = "ogs.monitor.playback"
 CAPTURE = "ogs.monitor.capture"
 
@@ -56,6 +58,29 @@ def _write_state(st: dict) -> None:
     tmp.replace(STATE)
 
 
+def send(st: dict, sig: int, **cmd) -> None:
+    """Queue a request for the supervisor and wake it up. Requests merge until consumed."""
+    paths.ensure(paths.RUNTIME)
+    try:
+        cur = json.loads(COMMAND.read_text())
+    except (OSError, ValueError):
+        cur = {}
+    cur.update(cmd)
+    tmp = COMMAND.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur))
+    tmp.replace(COMMAND)
+    os.kill(st["pid"], sig)
+
+
+def take_commands() -> dict:
+    try:
+        cmd = json.loads(COMMAND.read_text())
+    except (OSError, ValueError):
+        return {}
+    COMMAND.unlink(missing_ok=True)
+    return cmd
+
+
 def amplitude(percent: float) -> float:
     """Stream volume percent -> linear amplitude (100 % = unity)."""
     return max(0.0, min(1.0, percent / 100.0))
@@ -73,7 +98,12 @@ def resolve(cfg: dict, input_name: str | None = None, output_name: str | None = 
     if output_name or cfg.get("output"):
         dst = pw.find(output_name or cfg["output"], objs)
     else:
-        dst = pw.auto_output(objs)
+        from ..jbl import transport
+        mode = cfg.get("jbl_transport", "auto")
+        _, dst = transport.choose(mode, cfg, objs)
+        if not dst and mode != "auto":
+            raise MonitorError(f"JBL {mode} output not available (preference '{mode}'; "
+                               "switch with: guitar-studio jbl connect auto)")
         if not dst:
             name = pw.default_sink_name()
             dst = pw.find(name, objs) if name else None
@@ -95,6 +125,8 @@ def start(cfg: dict, input_name=None, output_name=None, volume=None, latency=Non
     lat = int(latency or cfg.get("latency", 256))
     args = [sys.executable, "-m", "guitar_studio", "_supervise",
             "--input", src.name, "--output", dst.name, "--volume", str(vol), "--latency", str(lat)]
+    if not (output_name or cfg.get("output")):
+        args += ["--transport-mode", cfg.get("jbl_transport", "auto")]
     env = dict(os.environ)
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get("PYTHONPATH", "")
     paths.ensure(paths.STATE)
@@ -118,9 +150,7 @@ def set_volume(cfg: dict, percent: float) -> dict:
     st = read_state()
     if not st:
         return {"running": False, "volume": vol}
-    st["target_volume"] = vol
-    _write_state(st)
-    os.kill(st["pid"], signal.SIGHUP)
+    send(st, signal.SIGHUP, target_volume=vol)
     return {"running": True, "volume": vol, "capped": vol < float(percent)}
 
 
@@ -169,7 +199,7 @@ class Supervisor:
         self.ramp_ms = ramp_ms
         self.proc: subprocess.Popen | None = None
         self.linked = False
-        self.flags = {"hup": False, "term": False, "panic": False}
+        self.flags = {"hup": False, "term": False, "panic": False, "reroute": False}
         self.state = {"pid": os.getpid(), "input": input_name, "output": output_name,
                       "target_volume": volume, "volume": 0.0, "latency_requested": latency,
                       "phase": "starting", "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -210,8 +240,41 @@ class Supervisor:
         raise MonitorError("pw-loopback did not create its playback node")
 
     def connect(self):
+        pw.unlink_all(PLAYBACK, keep=self.output)  # never feed two outputs at once
         pw.link_nodes(PLAYBACK, self.output)
         self.linked = True
+        self._describe_output()
+
+    def _describe_output(self):
+        n = pw.find(self.output)
+        self.state["output_transport"] = n.transport if n else None
+        self.state["output_codec"] = n.codec if n else None
+
+    def reroute(self, new_output: str, reason: str):
+        """Switch sinks without a transient: ramp down, drop old links, link new, verify, ramp up."""
+        if new_output == self.output and self.linked:
+            return
+        old = self.output
+        if self.linked:
+            self.ramp_to(0.0)
+            pw.set_volume(PLAYBACK, 0.0, mute=True)
+        pw.unlink_all(PLAYBACK)
+        self.linked = False
+        self.output = new_output
+        self.state["output"] = new_output
+        if pw.find(new_output) is None:
+            self.save(phase="waiting-device")
+            return
+        self.connect()
+        targets = pw.link_targets(PLAYBACK)
+        if targets != [new_output]:
+            raise MonitorError(f"route verification failed: linked to {len(targets)} output(s)")
+        self.state["reroutes"] = self.state.get("reroutes", 0) + 1
+        self.save(phase="running")
+        paths.log("monitor.reroute", reason=reason, frm=pw.redact_name(old), to=pw.redact_name(new_output),
+                  transport=self.state.get("output_transport"))
+        self.ramp_to(self.target)
+        self.save()
 
     def ramp_to(self, target: float):
         steps = max(1, int(self.ramp_ms / 25))
@@ -247,11 +310,20 @@ class Supervisor:
         objs = pw.dump()
         return pw.find(self.input, objs) is not None and pw.find(self.output, objs) is not None
 
+    def auto_alternative(self) -> str | None:
+        """In JBL 'auto' mode, the sink the policy prefers right now (USB-C first, then Bluetooth)."""
+        if self.state.get("transport_mode") != "auto":
+            return None
+        from ..jbl import transport
+        _, node = transport.choose("auto", paths.load_config())
+        return node.name if node else None
+
     def run(self):
         signal.signal(signal.SIGHUP, lambda *_: self.flags.__setitem__("hup", True))
         signal.signal(signal.SIGTERM, lambda *_: self.flags.__setitem__("term", True))
         signal.signal(signal.SIGINT, lambda *_: self.flags.__setitem__("term", True))
         signal.signal(signal.SIGUSR1, lambda *_: self.flags.__setitem__("panic", True))
+        signal.signal(signal.SIGUSR2, lambda *_: self.flags.__setitem__("reroute", True))
         try:
             self.spawn()
             self.connect()
@@ -269,14 +341,16 @@ class Supervisor:
                     self.teardown(panic=False)
                     paths.log("monitor.stop")
                     break
-                if self.flags["hup"]:
-                    self.flags["hup"] = False
-                    try:
-                        st = json.loads(STATE.read_text())
-                        self.target = float(st.get("target_volume", self.target))
-                    except (OSError, ValueError):
-                        pass
-                    self.ramp_to(self.target)
+                if self.flags["hup"] or self.flags["reroute"]:
+                    self.flags["hup"] = self.flags["reroute"] = False
+                    cmd = take_commands()
+                    if cmd.get("transport_mode"):
+                        self.state["transport_mode"] = cmd["transport_mode"]
+                    if cmd.get("reroute"):
+                        self.reroute(cmd["reroute"], "user")
+                    if "target_volume" in cmd:
+                        self.target = float(cmd["target_volume"])
+                        self.ramp_to(self.target)
                     self.save(target_volume=self.target)
                 now = time.monotonic()
                 if now - last_check > 1.5:
@@ -298,6 +372,11 @@ class Supervisor:
         except pw.PipeWireError:
             return
         alive = self.proc is not None and self.proc.poll() is None
+        alt = self.auto_alternative()
+        if alive and alt and alt != self.output and pw.find(self.input):
+            # auto mode: USB-C appeared (preferred) or the current transport vanished -> move, ramped
+            self.reroute(alt, "auto")
+            return
         if self.linked and (not present or not alive):
             self.teardown(panic=True)
             self.current = 0.0
@@ -313,8 +392,10 @@ class Supervisor:
             self.save()
 
 
-def supervise(input_name: str, output_name: str, volume: float, latency: int) -> int:
+def supervise(input_name: str, output_name: str, volume: float, latency: int, transport_mode: str | None = None) -> int:
     cfg = paths.load_config()
     sup = Supervisor(input_name, output_name, capped(volume, cfg), latency, int(cfg.get("ramp_ms", 600)))
+    if transport_mode:
+        sup.state["transport_mode"] = transport_mode
     sup.run()
     return 0

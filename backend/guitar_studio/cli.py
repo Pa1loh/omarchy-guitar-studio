@@ -19,7 +19,10 @@ from .cubebaby.pedal import SLOTS, PedalError, slot_index
 from .cubebaby.variants import BY_KEY
 from .devices import usb
 from .dsp import chain
+from .audio import latencylab, profiles
+from .jbl import bluetooth as jblbt
 from .jbl import boombox
+from .jbl import transport as jbltr
 from .presets import library as lib
 from .tone import engine
 
@@ -164,7 +167,7 @@ def redact(obj):
     if isinstance(obj, list):
         return [redact(v) for v in obj]
     if isinstance(obj, str):
-        return _SERIAL.sub("SERIAL", obj)
+        return pw.redact_name(_SERIAL.sub("SERIAL", obj))
     return obj
 
 
@@ -211,6 +214,7 @@ def cmd_stop(a):
 
 def cmd_panic(a):
     res = monitor.stop(panic=True)
+    subprocess.run(["pkill", "-f", "node.name=ogs.lab."], capture_output=True)
     media.backing_stop()
     media.metronome_stop()
     paths.log("panic")
@@ -671,8 +675,96 @@ def cmd_metronome(a):
 
 
 # ----------------------------------------------------------------------------- jbl
+def _lab_mic(a):
+    if a.mic:
+        if not pw.find(a.mic):
+            raise CliError(f"no PipeWire source named {a.mic!r} (see: guitar-studio route list)")
+        return a.mic
+    m = latencylab.find_mic()
+    if not m:
+        raise CliError("Fifine microphone not found: connect it or pass --mic <node.name>")
+    return m.name
+
+
+def _lab_sink(a, c):
+    want = a.target or c.get("jbl_transport", "auto")
+    transport, node = jbltr.choose(want, c)
+    if not node:
+        raise CliError(f"no JBL output for '{want}' right now (see: guitar-studio jbl status)")
+    return node
+
+
 def cmd_jbl(a):
-    emit(a, boombox.battery() if a.action == "battery" else boombox.status())
+    c = cfg()
+    act = a.action
+    if act == "battery":
+        return emit(a, boombox.battery())
+    if act == "status":
+        return emit(a, {**boombox.status(), "transport": jbltr.status(c)})
+    if act == "connect":
+        if a.arg not in jbltr.MODES:
+            raise CliError("jbl connect usb|bluetooth|auto")
+        return emit(a, jbltr.connect(a.arg, c, bt_connect_if_needed=not a.no_bt_connect))
+    if act == "codecs":
+        if a.arg:  # explicit codec choice among the ones the speaker offered
+            return emit(a, jblbt.set_codec(a.arg))
+        out = jblbt.codecs()
+        out["le_audio"] = jblbt.le_audio_readiness()
+        return emit(a, out)
+    if act == "profile":
+        if not a.arg:
+            return emit(a, {"active": c.get("perf_profile", "balanced"),
+                            "profiles": [profiles.describe(k) for k in profiles.PROFILES]})
+        key = profiles.resolve(a.arg)
+        res = {"applied": profiles.apply(key, c)}
+        try:
+            info = jblbt.codecs()
+        except pw.PipeWireError:
+            info = {"offered_by_speaker": [], "active": None}
+        offered = [o["codec"] for o in info["offered_by_speaker"]]
+        want = profiles.bt_codec_for(key, c, offered)
+        if want and info.get("active") and want != info["active"]:
+            res["codec"] = jblbt.set_codec(want)
+        elif profiles.PROFILES[key]["bt_codec"] == "measured" and not c.get("bt_optimized"):
+            res["codec_note"] = "codec unchanged: run `guitar-studio jbl optimize --yes` to measure the fastest one"
+        st = monitor.read_state()
+        if st and a.restart:
+            monitor.stop()
+            res["monitor"] = monitor.start(cfg())
+        elif st:
+            res["monitor"] = "running with the old quantum; applies on next start (or pass --restart)"
+        return emit(a, res)
+    if act == "latency":
+        if not a.measure:
+            out = {"profile": profiles.describe(c.get("perf_profile", "balanced")),
+                   "monitor": monitor.status().get("measured_latency"),
+                   "bt_optimized": c.get("bt_optimized"), "recent_measurements": latencylab.results(10),
+                   "note": "nominal = PipeWire quantum; acoustic = Latency Lab (jbl latency --measure --yes)"}
+            return emit(a, out)
+        node = _lab_sink(a, c)
+        r = latencylab.measure(node.name, _lab_mic(a), confirmed=a.yes, bursts=a.bursts,
+                               volume=a.volume or min(12, c["volume_cap"]), quantum=a.quantum or c["latency"], cfg=c)
+        r["verdict"] = latencylab.verdict((r.get("latency_ms") or {}).get("median"))
+        return emit(a, r)
+    if act == "benchmark":
+        return emit(a, latencylab.benchmark(_lab_mic(a), confirmed=a.yes, cfg=c, bursts=a.bursts,
+                                            volume=a.volume or min(12, c["volume_cap"]), quantum=a.quantum))
+    if act == "optimize":
+        prog = None if a.json else (lambda m: print(f"  testing {m} ...", file=sys.stderr))
+        return emit(a, latencylab.optimize(_lab_mic(a), confirmed=a.yes, cfg=c, bursts=min(a.bursts, 8),
+                                           volume=a.volume or min(12, c["volume_cap"]), progress=prog))
+    if act == "results":
+        return emit(a, latencylab.results(50))
+    if act == "restore-defaults":
+        res = {"codec": jblbt.restore_codec()}
+        for k in ("jbl_transport", "jbl_auto_bluetooth", "perf_profile", "latency", "bt_optimized"):
+            c[k] = paths.DEFAULTS[k]
+        paths.save_config(c)
+        res["config"] = {k: c[k] for k in ("jbl_transport", "jbl_auto_bluetooth", "perf_profile", "latency")}
+        res["note"] = "measurement files in ~/.local/share/omarchy-guitar-studio/latency are kept"
+        paths.log("jbl.restore-defaults")
+        return emit(a, res)
+    raise CliError(f"unknown jbl action {act}")
 
 
 # ----------------------------------------------------------------------------- config / scene / ui
@@ -741,6 +833,9 @@ def cmd_ui_state(a):
     out = {"version": __version__, "config": {k: c.get(k) for k in ("volume", "volume_cap", "latency", "slot",
                                                                     "input", "output", "backing_volume", "amp_type_labels")},
            "monitor": monitor.status(), "jbl": boombox.status(), "record": media.record_status(),
+           "transport": jbltr.status(c), "profile": c.get("perf_profile", "balanced"),
+           "bt_optimized": c.get("bt_optimized"), "latency_results": latencylab.results(4),
+           "lab_mic": (lambda m: m.description if m else None)(latencylab.find_mic()),
            "backing": media.backing_status(), "fx": chain.merged(c.get("fx", {}))}
     loc = session.locate()
     out["pedal"] = {"connected": loc["present"], "mock": loc.get("mock", False)}
@@ -880,8 +975,21 @@ def build_parser() -> argparse.ArgumentParser:
     me.add_argument("--beats", type=int, default=4)
     me.add_argument("--volume", type=float)
 
-    jb = add("jbl", cmd_jbl, "JBL Boombox 4 status (read-only)")
-    jb.add_argument("action", choices=["status", "battery"], nargs="?", default="status")
+    jb = add("jbl", cmd_jbl, "JBL Boombox 4: status, USB-C/Bluetooth transport, codecs, latency lab")
+    jb.add_argument("action", nargs="?", default="status",
+                    choices=["status", "battery", "connect", "codecs", "latency", "optimize", "profile",
+                             "benchmark", "results", "restore-defaults"])
+    jb.add_argument("arg", nargs="?", help="connect: usb|bluetooth|auto; profile: ultra|performance|balanced|hq; "
+                                           "codecs: <codec> to switch")
+    jb.add_argument("--yes", action="store_true", help="authorize playing short low-volume test bursts")
+    jb.add_argument("--measure", action="store_true", help="latency: run the acoustic measurement")
+    jb.add_argument("--mic", help="PipeWire source to listen with (default: the Fifine)")
+    jb.add_argument("--target", choices=["usb", "bluetooth", "auto"], help="latency: which transport to test")
+    jb.add_argument("--bursts", type=int, default=10)
+    jb.add_argument("--volume", type=float, help="test stream volume %% (never above the cap)")
+    jb.add_argument("--quantum", type=int, choices=[64, 128, 256, 512])
+    jb.add_argument("--restart", action="store_true", help="profile: restart running monitoring (ramped)")
+    jb.add_argument("--no-bt-connect", action="store_true", help="connect: do not ask BlueZ to connect")
 
     cf = add("config", cmd_config, "show or change preferences")
     cf.add_argument("key", nargs="?")
@@ -903,7 +1011,8 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--output", required=True)
     sv.add_argument("--volume", type=float, required=True)
     sv.add_argument("--latency", type=int, required=True)
-    sv.set_defaults(fn=lambda a: monitor.supervise(a.input, a.output, a.volume, a.latency))
+    sv.add_argument("--transport-mode")
+    sv.set_defaults(fn=lambda a: monitor.supervise(a.input, a.output, a.volume, a.latency, a.transport_mode))
     return p
 
 
@@ -986,7 +1095,7 @@ def main(argv=None) -> int:
         _post_parse(a)
         rc = a.fn(a)
         return int(rc or 0)
-    except (CliError, PedalError, monitor.MonitorError, pw.PipeWireError, FileNotFoundError, ValueError,
+    except (CliError, PedalError, monitor.MonitorError, pw.PipeWireError, latencylab.LabError, FileNotFoundError, ValueError,
             RuntimeError) as e:
         if getattr(a, "json", False):
             print(json.dumps({"ok": False, "error": str(e), "type": type(e).__name__}))

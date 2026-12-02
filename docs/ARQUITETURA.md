@@ -31,7 +31,10 @@
 - **CLI primeiro.** O painel só chama a CLI; tudo que a UI faz é scriptável e testável.
 - **Somente biblioteca padrão** no backend. `numpy` é opcional (afinador).
 - **Nenhum DSP em Python.** O monitoramento é `pw-loopback` ou um `filter-chain` gerado; Python só
-  orquestra (supervisor com sinais: SIGHUP volume, SIGUSR1 pânico, SIGTERM parada com rampa).
+  orquestra (supervisor com sinais: SIGHUP volume, SIGUSR1 pânico, SIGUSR2 troca de saída, SIGTERM parada com rampa;
+  os pedidos da CLI vão em `$XDG_RUNTIME_DIR/omarchy-guitar-studio/monitor-cmd.json`, o arquivo de estado
+  é escrito só pelo supervisor). `jbl/transport.py` decide USB-C/Bluetooth/Auto; `audio/latencylab.py`
+  mede latência acústica; `audio/profiles.py` define os perfis.
 - **Identificadores persistentes.** Só `node.name`; IDs numéricos são resolvidos na hora e nunca
   guardados.
 - **Hardware separado de regra de negócio.** `protocol` não sabe de presets; `pedal` não sabe de

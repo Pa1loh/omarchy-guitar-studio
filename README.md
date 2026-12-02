@@ -25,15 +25,21 @@ the standard library only. Real-time DSP runs inside PipeWire (C), never in a Py
 | **Tone Library** | Open versioned JSON (`ogs-tone/1`), search, favourites, tags, artist/song/genre, bundles for sharing, setlists |
 | **AI Tone Studio** | Local rule engine (song profiles + keywords) → only real pedal parameters, preview before apply, undo, save. Optional LLM via any command (`OGS_TONE_LLM_CMD="claude -p"`), validated against the same schema |
 | **Practice** | Chromatic tuner (EADGBE), level meter with clip hold, metronome, WAV/FLAC recording, backing tracks with independent capped volume, tone automation by timestamp (local clock or MPRIS) |
-| **JBL Boombox 4** | Read-only: USB presence, firmware revision, PipeWire sink, Bluetooth connection, battery when BlueZ reports it |
+| **JBL Boombox 4** | Status (USB, firmware revision, Bluetooth, battery via BlueZ). **USB-C / Bluetooth / Auto** output switch without restarting: ramped, verified single route, automatic failover and return. Codec + LE Audio readiness diagnostics. Performance profiles (64/128/256/512 frames per stream) |
+| **Latency Lab** | Acoustic latency with a microphone (Fifine): matched filter in one graph cycle, median/P95/jitter/xruns, nominal vs measured, JSON export, USB-C vs Bluetooth benchmark, **Optimize Bluetooth** (fastest *stable* codec × quantum). Opt-in, low-volume, aborts on device loss |
 | **Omarchy** | Bar widget with Dashboard, Pedal Studio, Tone Library and Dev Tools (read-only), theme colours, full keyboard control, IPC, optional Hyprland bindings, Guitar Mode scene |
 
-| Dashboard | Tone Library | Dev Tools |
-| --- | --- | --- |
-| ![](assets/screenshots/dashboard.png) | ![](assets/screenshots/tone-library.png) | ![](assets/screenshots/dev-tools.png) |
+| Dashboard | Tone Library | Dev Tools | JBL & Latency Lab |
+| --- | --- | --- | --- |
+| ![](assets/screenshots/dashboard.png) | ![](assets/screenshots/tone-library.png) | ![](assets/screenshots/dev-tools.png) | ![](assets/screenshots/jbl-latency.png) |
 
 *Screenshots are real captures of the plugin running in Omarchy 4.5. The pedal shown is the built-in
-simulator (labelled "simulated" in the UI) because no pedal was connected when they were taken.*
+simulator (labelled "simulated" in the UI) because no pedal was connected when they were taken. The JBL tab
+shows the real state at capture time: speaker paired but not connected, Fifine not connected.*
+
+> **Latency results:** the Latency Lab method was validated on the real PipeWire graph with a virtual
+> microphone of known delay (error < 0.01 ms). **No acoustic measurement of the JBL has been published yet**;
+> see [docs/LATENCIA-BLUETOOTH.md](docs/LATENCIA-BLUETOOTH.md).
 
 ## Install
 
@@ -67,6 +73,13 @@ guitar-studio setlist save NAME tone1 tone2 | automation run song.txt [--backing
 guitar-studio fx list | on reverb | set delay time_ms=420 mix=0.3 | lv2
 guitar-studio record start|stop|list | backing play F|stop|volume 10 | metronome start --bpm 90
 guitar-studio jbl status | battery
+guitar-studio jbl connect usb|bluetooth|auto        # switch output live (ramped, no duplicate routes)
+guitar-studio jbl codecs                            # negotiated codecs + LE Audio readiness
+guitar-studio jbl profile ultra|performance|balanced|hq
+guitar-studio jbl latency [--measure --yes]         # nominal vs acoustic latency (Fifine mic)
+guitar-studio jbl benchmark --yes                   # USB-C vs Bluetooth
+guitar-studio jbl optimize --yes                    # fastest stable Bluetooth codec x quantum
+guitar-studio jbl restore-defaults
 guitar-studio scene guitar-mode [--tone ID] [--start] [--open-panel]
 ```
 
@@ -86,7 +99,7 @@ output for long sessions. Details: [docs/SEGURANCA.md](docs/SEGURANCA.md).
 
 - [Protocolo do Cube Baby](docs/PROTOCOLO.md) · [Mapa de parâmetros](docs/MAPA-DE-PARAMETROS.md)
 - [Relatório de engenharia reversa](docs/ENGENHARIA-REVERSA.md) · [Firmware: possibilidades reais](docs/FIRMWARE.md)
-- [JBL Boombox 4](docs/JBL.md) · [Segurança](docs/SEGURANCA.md) · [Arquitetura](docs/ARQUITETURA.md)
+- [JBL Boombox 4](docs/JBL.md) · [USB-C × Bluetooth e latência](docs/LATENCIA-BLUETOOTH.md) · [Segurança](docs/SEGURANCA.md) · [Arquitetura](docs/ARQUITETURA.md)
 - [Formatos abertos](docs/FORMATOS.md) · [Smart Home](docs/SMART-HOME.md) · [Matriz de testes](docs/MATRIZ-DE-TESTES.md)
 - [Roadmap](docs/ROADMAP.md)
 

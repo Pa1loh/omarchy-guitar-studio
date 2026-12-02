@@ -6,12 +6,20 @@ at the moment of use and never stored.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
 
 CUBE_IDS = ("0x301a", "0x5555")
 JBL_IDS = ("0x0ecb", "0x214e")
+JBL_NAME_HINT = "boombox 4"
+_MAC = re.compile(r"([0-9A-Fa-f]{2}[:_]){5}[0-9A-Fa-f]{2}")
+
+
+def redact_name(name: str | None) -> str | None:
+    """Node names of Bluetooth devices embed the MAC address; never show it."""
+    return _MAC.sub("XX", name) if name else name
 
 
 class PipeWireError(RuntimeError):
@@ -50,17 +58,38 @@ class Node:
     state: str | None
 
     @property
+    def api(self) -> str | None:
+        return self.props.get("device.api") or ("bluez5" if self.name.startswith("bluez_") else None)
+
+    @property
     def role(self) -> str | None:
-        ids = (self.device_vid, self.device_pid)
+        vid = (self.device_vid or "").replace("bluetooth:", "0x").replace("usb:", "0x")
+        ids = (vid, self.device_pid)
         if ids == CUBE_IDS:
             return "cubebaby"
         if ids == JBL_IDS:
             return "jbl"
+        if self.api == "bluez5" and JBL_NAME_HINT in (self.description or "").lower():
+            return "jbl"
         return None
+
+    @property
+    def transport(self) -> str | None:
+        """'usb' / 'bluetooth' / other device.api, for the sink this node represents."""
+        api = self.api
+        if api == "bluez5":
+            return "bluetooth"
+        if api == "alsa":
+            return "usb" if self.props.get("device.bus") == "usb" or self.role in ("jbl", "cubebaby") else "alsa"
+        return api
+
+    @property
+    def codec(self) -> str | None:
+        return self.props.get("api.bluez5.codec")
 
     def to_dict(self) -> dict:
         return {"name": self.name, "description": self.description, "class": self.media_class,
-                "role": self.role, "state": self.state,
+                "role": self.role, "state": self.state, "transport": self.transport, "codec": self.codec,
                 "rate": self.props.get("audio.rate"), "channels": self.props.get("audio.channels"),
                 "api": self.props.get("device.api") or self.props.get("factory.name")}
 
@@ -72,7 +101,8 @@ def nodes(objs: list[dict] | None = None) -> list[Node]:
         if o.get("type") == "PipeWire:Interface:Device":
             pr = (o.get("info") or {}).get("props") or {}
             devices[o["id"]] = (str(pr.get("device.vendor.id", "")).lower() or None,
-                                str(pr.get("device.product.id", "")).lower() or None)
+                                str(pr.get("device.product.id", "")).lower() or None,
+                                {k: pr[k] for k in ("device.bus", "device.api", "api.bluez5.codec") if k in pr})
     out = []
     for o in objs:
         if o.get("type") != "PipeWire:Interface:Node":
@@ -82,7 +112,8 @@ def nodes(objs: list[dict] | None = None) -> list[Node]:
         mc = pr.get("media.class", "")
         if not mc.startswith(("Audio/", "Stream/")):
             continue
-        vid, pid = devices.get(pr.get("device.id"), (None, None))
+        vid, pid, dprops = devices.get(pr.get("device.id"), (None, None, {}))
+        pr = {**dprops, **pr}
         out.append(Node(o["id"], pr.get("node.name", ""), pr.get("node.description") or pr.get("node.nick") or "",
                         mc, vid, pid, pr, info.get("state")))
     return out
@@ -158,9 +189,41 @@ def link_nodes(src: str, dst: str) -> list[tuple[str, str]]:
     if not pairs:  # mono <-> stereo: fan out
         pairs = [(outs[i % len(outs)], ins[i]) for i in range(len(ins))] if len(outs) < len(ins) else \
                 [(outs[i], ins[i % len(ins)]) for i in range(len(outs))]
+    existing = set(link_pairs(src))
     for o, i in pairs:
-        link(o, i)
+        if (o, i) not in existing:  # never create duplicate links
+            link(o, i)
     return pairs
+
+
+def link_pairs(node_name: str) -> list[tuple[str, str]]:
+    """(out_port, in_port) for every link leaving ``node_name``."""
+    out = run(["pw-link", "-l"], check=False)
+    res, cur = [], None
+    for line in out.splitlines():
+        if not line.startswith(" "):
+            cur = line.strip()
+        elif cur and cur.startswith(node_name + ":"):
+            mark, _, peer = line.strip().partition(" ")
+            if mark == "|->":
+                res.append((cur, peer.strip()))
+    return res
+
+
+def unlink_all(node_name: str, keep: str | None = None) -> int:
+    """Remove links leaving ``node_name`` (except those to ``keep``). Returns how many were removed."""
+    n = 0
+    for o, i in link_pairs(node_name):
+        if keep and i.startswith(keep + ":"):
+            continue
+        run(["pw-link", "-d", o, i], check=False)
+        n += 1
+    return n
+
+
+def link_targets(node_name: str) -> list[str]:
+    """Names of the nodes ``node_name`` currently feeds (to confirm the route really in use)."""
+    return sorted({i.split(":", 1)[0] for _, i in link_pairs(node_name)})
 
 
 def links_of(node_name: str) -> list[str]:
@@ -213,5 +276,40 @@ def node_latency(node_name: str) -> dict:
                 continue
             if quant and rate:
                 best = {"quantum": quant, "rate": rate, "ms": round(quant / rate * 1000, 2),
-                        "busy": cols[5]}
+                        "busy": cols[5], "errors": _int(cols[8])}
     return best
+
+
+def _int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def xruns(node_names: list[str]) -> dict:
+    """ERR counter (xruns/underruns as counted by the graph) per node, from pw-top."""
+    objs = dump()
+    ids = {str(n.id): n.name for n in nodes(objs) if n.name in node_names}
+    try:
+        out = run(["pw-top", "-b", "-n", "2"], timeout=6, check=False)
+    except PipeWireError:
+        return {}
+    res = {}
+    for line in out.splitlines():
+        cols = line.split()
+        if len(cols) >= 9 and cols[1] in ids:
+            res[ids[cols[1]]] = _int(cols[8])
+    return res
+
+
+def node_params(node_name: str, objs: list[dict] | None = None) -> dict:
+    """Latency / ProcessLatency params a node reports (nominal, as declared by the node)."""
+    objs = objs if objs is not None else dump()
+    for o in objs:
+        pr = ((o.get("info") or {}).get("props") or {})
+        if o.get("type") == "PipeWire:Interface:Node" and pr.get("node.name") == node_name:
+            params = (o.get("info") or {}).get("params") or {}
+            return {"Latency": params.get("Latency"), "ProcessLatency": params.get("ProcessLatency"),
+                    "node.latency": pr.get("node.latency")}
+    return {}

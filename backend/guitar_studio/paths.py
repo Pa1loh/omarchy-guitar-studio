@@ -36,6 +36,10 @@ DEFAULTS = {
     "backing_cap": 20,
     "latency": 256,           # requested quantum in frames at 48 kHz
     "ramp_ms": 600,
+    "jbl_transport": "auto",  # "usb" | "bluetooth" | "auto" (USB-C first, Bluetooth fallback)
+    "jbl_auto_bluetooth": True,  # may Auto fall back to Bluetooth?
+    "perf_profile": "balanced",  # ultra | performance | balanced | hq
+    "bt_optimized": None,     # result of `jbl optimize` (codec, quantum, measured latency)
     "slot": "A",              # preset slot being edited
     "fx": {},                 # Linux effect chain settings
     "amp_type_labels": {},    # user labels for Cube Baby TYPE values, e.g. {"3": "crunch"}

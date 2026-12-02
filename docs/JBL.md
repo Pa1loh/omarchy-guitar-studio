@@ -13,6 +13,17 @@ A investigação anterior em `~/bb4diag/` foi preservada e usada como base (não
 | Bluetooth: pareada/conectada | `bluetoothctl info` | o MAC **nunca** é exibido nem gravado |
 | Bateria | BlueZ `Battery1` quando disponível | via Bluetooth; o USB não transporta bateria |
 
+## Transporte USB-C × Bluetooth (v0.2.0)
+
+`guitar-studio jbl connect usb|bluetooth|auto`, aba **JBL** do painel. Detalhes, investigação de
+codecs/LE Audio, perfis e Latency Lab: [LATENCIA-BLUETOOTH.md](LATENCIA-BLUETOOTH.md).
+
+| Recurso | Como |
+| --- | --- |
+| Codecs | lidos dos perfis A2DP que a caixa anunciou (`EnumProfile` do PipeWire); troca com `pactl set-card-profile`, com backup |
+| LE Audio / LC3 | diagnóstico somente leitura; hoje bloqueado (BlueZ sem BAP; caixa sem PACS/ASCS) |
+| Latência | medida acusticamente com o microfone (Fifine), nunca estimada como se fosse medida |
+
 ## Não implementado (de propósito)
 
 | Recurso | Motivo |

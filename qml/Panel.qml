@@ -22,7 +22,7 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property color okColor: "#3fb950"
 
-  readonly property var tabs: ["Dashboard", "Pedal", "Tones", "Dev"]
+  readonly property var tabs: ["Dashboard", "Pedal", "Tones", "Dev", "JBL"]
   property int tab: 0
   property var st: null            // ui-state snapshot
   property var level: null         // meter line
@@ -38,6 +38,11 @@ Panel {
   property var history: []
   property bool confirmSave: false
   property var pendingSet: ({})
+  property var codecInfo: null      // jbl codecs (loaded on demand on the JBL tab)
+  property string armed: ""         // two-press confirmation for actions that play test bursts
+  readonly property var tr: st ? st.transport : null
+  readonly property var profileKeys: ["ultra", "performance", "balanced", "hq"]
+  readonly property var profileNames: ({ "ultra": "Ultra", "performance": "Perf", "balanced": "Balanced", "hq": "HQ" })
 
   readonly property bool pedalOn: !!(st && st.pedal && st.pedal.connected)
   readonly property bool monitoring: !!(st && st.monitor && st.monitor.running)
@@ -109,6 +114,14 @@ Panel {
           else if (r && r.note) root.message = r.note
           else if (actionProc.okText) root.message = actionProc.okText
           if (r && r.pedal && r.request) root.generated = r
+          if (r && r.kind === "ogs-latency/1")
+            root.message = (r.incident ? r.incident + " " : "") + "Latency " + (r.transport || "") + " " + (r.codec || "") + ": " + root.latText(r.latency_ms)
+                           + (r.verdict ? " — " + r.verdict.text : "")
+          if (r && r.runs) root.message = r.aborted ? "Optimization stopped: " + r.aborted
+                           : r.best ? "Best stable: " + r.best.codec.toUpperCase() + " @ " + r.best.quantum + " (" + root.latText(r.best.latency_ms) + ") — " + r.verdict.text
+                           : "No stable Bluetooth setting found — use USB-C for live guitar"
+          if (r && r.results && r.quantum) root.message = ["usb", "bluetooth"].map(function(k) {
+                             var x = r.results[k]; return k + ": " + (!x || !x.available ? "n/a" : root.latText(x.latency_ms)) }).join(" · ")
         } catch (e) { }
         root.refresh()
       }
@@ -170,6 +183,45 @@ Panel {
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: { try { root.history = JSON.parse(String(text || "").trim()).reverse() } catch (e) {} } }
   }
   function loadDev() { if (!devProc.running) devProc.running = true; if (!histProc.running) histProc.running = true }
+  function onTab(i) { if (i === 3) loadDev(); if (i === 4) loadCodecs() }
+
+  // ------------------------------------------------------------------ JBL transport / latency lab
+  Process {
+    id: codecProc
+    command: [root.cli(), "jbl", "codecs", "--json"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: { try { root.codecInfo = JSON.parse(String(text || "").trim()) } catch (e) {} } }
+  }
+  function loadCodecs() { if (!codecProc.running) codecProc.running = true }
+  function setTransport(m) { run(["jbl", "connect", m], "Output: " + m + (root.monitoring ? " (ramped switch)" : " (applies on start)")) }
+  function cycleTransport() {
+    var modes = ["usb", "bluetooth", "auto"]
+    var cur = root.tr ? modes.indexOf(root.tr.preference) : 2
+    setTransport(modes[(cur + 1) % 3])
+  }
+  function setProfile(k) { run(["jbl", "profile", k], "Profile " + k + (root.monitoring ? " (next start)" : "")) }
+  function stepProfile(d) {
+    var i = root.profileKeys.indexOf(root.st ? root.st.profile : "balanced")
+    setProfile(root.profileKeys[Math.max(0, Math.min(3, i + d))])
+  }
+  // Actions that play sound need a second press (opt-in, low volume).
+  function armed2(key, args, text) {
+    if (root.armed !== key) {
+      root.armed = key
+      root.message = "Press again to play short test bursts at low volume through the JBL (the Fifine listens). p stops everything."
+      return
+    }
+    root.armed = ""
+    root.message = text
+    run(args, "")
+  }
+  Timer { interval: 6000; running: root.armed !== ""; onTriggered: { root.armed = ""; root.message = "" } }
+  function measure() { armed2("measure", ["jbl", "latency", "--measure", "--yes"], "Measuring latency… (about 6 s)") }
+  function optimize() { armed2("optimize", ["jbl", "optimize", "--yes"], "Optimizing Bluetooth… (about 1–2 min, low volume)") }
+  function benchmark() { armed2("bench", ["jbl", "benchmark", "--yes"], "Benchmarking USB-C vs Bluetooth…") }
+  function latText(l) {
+    if (!l) return "no valid detection"
+    return "median " + l.median + " ms · p95 " + l.p95 + " · jitter " + l.jitter_std + " ms (n=" + l.n + ")"
+  }
 
   IpcHandler {
     target: "pa1loh.guitar-studio"
@@ -177,7 +229,7 @@ Panel {
     function close(): void { root.close() }
     function toggle(): void { root.toggle() }
     function panic(): void { root.panic() }
-    function showTab(index: int): void { root.tab = Math.max(0, Math.min(3, index)); root.open(); if (root.tab === 3) root.loadDev() }
+    function showTab(index: int): void { root.tab = Math.max(0, Math.min(4, index)); root.open(); root.onTab(root.tab) }
   }
 
   // ------------------------------------------------------------------ bar button
@@ -210,7 +262,7 @@ Panel {
       id: keys
       anchors.fill: parent
       onCloseRequested: root.close()
-      onTabRequested: function(d) { root.tab = (root.tab + d + root.tabs.length) % root.tabs.length; if (root.tab === 3) root.loadDev() }
+      onTabRequested: function(d) { root.tab = (root.tab + d + root.tabs.length) % root.tabs.length; root.onTab(root.tab) }
       onMoveRequested: function(dx, dy) {
         if (root.tab === 1) {
           if (dy) root.paramCursor = Math.max(0, Math.min(root.params.length - 1, root.paramCursor + dy))
@@ -218,18 +270,25 @@ Panel {
         } else if (root.tab === 2) {
           if (dy) root.toneCursor = Math.max(0, Math.min(root.tones.length - 1, root.toneCursor + dy))
         } else if (root.tab === 0 && dx) root.nudgeVolume(dx * 2)
+        else if (root.tab === 4 && dx) root.stepProfile(dx)
       }
       onActivateRequested: {
-        if (root.tab === 0) root.toggleMonitor()
+        if (root.tab === 0 || root.tab === 4) root.toggleMonitor()
         else if (root.tab === 1 && root.params.length) {
           var p = root.params[root.paramCursor]
           if (p.kind === "switch") root.setParam(p.key, root.live[p.key] > 0 ? 0 : 1)
         } else if (root.tab === 2 && root.tones.length) root.run(["tone", "apply", root.tones[root.toneCursor].id], "Applied (volatile) — u to undo")
       }
       onTextKey: function(t, mods) {
-        if (t >= "1" && t <= "4") { root.tab = parseInt(t) - 1; if (root.tab === 3) root.loadDev(); return }
-        if (t === "p" || t === "P") { root.panic(); return }
-        if (t === "r") { root.refresh(); if (root.tab === 3) root.loadDev(); return }
+        if (t >= "1" && t <= "5") { root.tab = parseInt(t) - 1; root.onTab(root.tab); return }
+        if (root.tab === 4) {
+          if (t === "c") { root.cycleTransport(); return }
+          if (t === "m") { root.measure(); return }
+          if (t === "o") { root.optimize(); return }
+          if (t === "b") { root.benchmark(); return }
+        }
+        if (t === "p" || t === "P") { root.armed = ""; root.panic(); return }
+        if (t === "r") { root.refresh(); root.onTab(root.tab); return }
         if (t === "+" || t === "=") { root.nudgeVolume(2); return }
         if (t === "-") { root.nudgeVolume(-2); return }
         if (t === "t") { root.tunerOn = !root.tunerOn; root.tab = 0; return }
@@ -307,7 +366,7 @@ Panel {
           delegate: Chip {
             label: (index + 1) + " " + modelData
             on: root.tab === index
-            onClicked: { root.tab = index; if (index === 3) root.loadDev() }
+            onClicked: { root.tab = index; root.onTab(index) }
           }
         }
         Item { Layout.fillWidth: true }
@@ -356,9 +415,10 @@ Panel {
                 Txt {
                   Layout.fillWidth: true
                   color: root.dim
-                  text: !root.st ? "…" : root.st.jbl.mode === "usb-audio" ? "USB audio · fw " + root.st.jbl.usb.usb_revision + " · safe mode"
-                        : root.st.jbl.mode === "bluetooth" ? "Bluetooth" + (root.st.jbl.bluetooth.battery !== null ? " · battery " + root.st.jbl.bluetooth.battery + "%" : "")
-                        : "not connected"
+                  text: (!root.st ? "…" : root.st.jbl.mode === "usb-audio" ? "USB-C audio · fw " + root.st.jbl.usb.usb_revision + " · safe mode"
+                        : root.st.jbl.mode === "bluetooth" ? "Bluetooth" + (root.tr && root.tr.available.bluetooth && root.tr.available.bluetooth.codec ? " " + root.tr.available.bluetooth.codec.toUpperCase() : "")
+                                                             + (root.st.jbl.bluetooth.battery !== null ? " · battery " + root.st.jbl.bluetooth.battery + "%" : "")
+                        : "not connected") + (root.tr ? " · pref " + root.tr.preference : "")
                 }
               }
             }
@@ -370,7 +430,13 @@ Panel {
                 Chip { label: root.monitoring ? "Stop (space)" : "Start (space)"; on: root.monitoring; onClicked: root.toggleMonitor() }
               }
               Row2 { k: "Input"; v: root.monitoring ? root.st.monitor.input : (root.st && (root.st.config.input || root.st.auto_input) || "none (connect the Cube Baby)") }
-              Row2 { k: "Output"; v: root.monitoring ? root.st.monitor.output : (root.st && (root.st.config.output || root.st.auto_output) || "default sink") }
+              Row2 {
+                k: "Output"
+                v: root.monitoring && root.tr && root.tr.active && root.tr.active.linked_to.length
+                   ? root.tr.active.linked_to.map(function(n) { return n.description + (n.transport ? " · " + n.transport : "") + (n.codec ? " " + n.codec.toUpperCase() : "") }).join(" + ")
+                   : (root.tr && root.tr.selected.sink ? root.tr.selected.sink.description + " · " + root.tr.selected.transport
+                      : (root.st && (root.st.config.output || root.st.auto_output) || "default sink"))
+              }
               Row2 {
                 k: "Latency"
                 v: !root.st ? "" : "requested " + root.st.config.latency + " frames (" + (root.st.config.latency / 48).toFixed(2) + " ms)"
@@ -467,7 +533,7 @@ Panel {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: root.dim
-                text: "space start/stop · ←/→ or +/- volume · a/b/c edit slot · t tuner · p PANIC · u undo tone · B backup · 1-4 tabs · Tab next · r refresh · Esc close"
+                text: "space start/stop · ←/→ or +/- volume · a/b/c edit slot · t tuner · p PANIC · u undo tone · B backup · 1-5 tabs · Tab next · r refresh · Esc close"
               }
             }
           }
@@ -702,6 +768,116 @@ Panel {
                 }
               }
               Txt { visible: !root.history.length; text: "No commands yet."; color: root.dim }
+            }
+          }
+        }
+
+        // ============================================================ JBL: transport, profiles, latency lab
+        Flickable {
+          contentHeight: jblCol.implicitHeight
+          clip: true
+          ColumnLayout {
+            id: jblCol
+            width: parent.width
+            spacing: Style.space(10)
+
+            Section {
+              RowLayout {
+                Txt { text: "JBL connection"; font.bold: true; Layout.fillWidth: true }
+                Repeater {
+                  model: [["usb", "USB-C"], ["bluetooth", "Bluetooth"], ["auto", "Auto"]]
+                  delegate: Chip { label: modelData[1]; on: !!root.tr && root.tr.preference === modelData[0]; onClicked: root.setTransport(modelData[0]) }
+                }
+              }
+              RowLayout {
+                Dot { ok: !!(root.tr && root.tr.available.usb) }
+                Txt { text: "USB-C"; Layout.preferredWidth: Style.space(90) }
+                Txt { Layout.fillWidth: true; color: root.dim; elide: Text.ElideRight
+                      text: root.tr && root.tr.available.usb ? root.tr.available.usb.description + " · " + (root.tr.available.usb.rate || 48000) + " Hz PCM" : "not present (speaker in USB mode + cable)" }
+              }
+              RowLayout {
+                Dot { ok: !!(root.tr && root.tr.available.bluetooth) }
+                Txt { text: "Bluetooth"; Layout.preferredWidth: Style.space(90) }
+                Txt { Layout.fillWidth: true; color: root.dim; elide: Text.ElideRight
+                      text: root.tr && root.tr.available.bluetooth ? "A2DP · codec " + (root.tr.available.bluetooth.codec || "?").toUpperCase()
+                            : (root.st && root.st.jbl.bluetooth.paired ? "paired, not connected" : "not paired") }
+              }
+              Row2 {
+                k: "In use"
+                v: !root.tr ? "…" : root.tr.active && root.tr.active.linked_to.length
+                   ? "confirmed: " + root.tr.active.linked_to.map(function(n) { return n.transport + (n.codec ? " " + n.codec.toUpperCase() : "") }).join(", ")
+                     + (root.tr.active.duplicates ? " · DUPLICATE ROUTE" : "")
+                   : (root.tr.selected.transport ? root.tr.selected.transport + " (monitoring off)" : "nothing available for '" + root.tr.preference + "'")
+              }
+              Txt {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: root.dim; font.pixelSize: Style.space(11)
+                text: "Auto = USB-C first, Bluetooth as fallback. Switching ramps the stream down, moves it, and ramps it up; the system output is never changed."
+              }
+            }
+
+            Section {
+              RowLayout {
+                Txt { text: "Performance"; font.bold: true; Layout.fillWidth: true }
+                Repeater {
+                  model: root.profileKeys
+                  delegate: Chip { label: root.profileNames[modelData]; on: !!root.st && root.st.profile === modelData; onClicked: root.setProfile(modelData) }
+                }
+              }
+              Row2 {
+                k: "Quantum"
+                v: !root.st ? "" : root.st.config.latency + " @ 48 kHz = " + (root.st.config.latency / 48).toFixed(2) + " ms nominal"
+                   + (root.monitoring && root.st.monitor.measured_latency && root.st.monitor.measured_latency.quantum
+                      ? " · graph runs " + root.st.monitor.measured_latency.quantum : "")
+              }
+              Row2 {
+                k: "BT best"
+                v: root.st && root.st.bt_optimized
+                   ? root.st.bt_optimized.codec.toUpperCase() + " @ " + root.st.bt_optimized.quantum + " · median " + root.st.bt_optimized.median_ms + " ms (measured " + root.st.bt_optimized.when.slice(0, 10) + ")"
+                   : "not measured yet (Optimize)"
+              }
+            }
+
+            Section {
+              Txt { text: "Latency Lab"; font.bold: true }
+              RowLayout {
+                Chip { label: root.armed === "measure" ? "Confirm" : "Measure (m)"; danger: root.armed === "measure"; onClicked: root.measure() }
+                Chip { label: root.armed === "bench" ? "Confirm" : "USB vs BT (b)"; danger: root.armed === "bench"; onClicked: root.benchmark() }
+                Chip { label: root.armed === "optimize" ? "Confirm" : "Optimize BT (o)"; danger: root.armed === "optimize"; onClicked: root.optimize() }
+              }
+              Row2 { k: "Microphone"; v: root.st && root.st.lab_mic ? root.st.lab_mic : "Fifine not connected" }
+              Repeater {
+                model: root.st && root.st.latency_results ? root.st.latency_results : []
+                delegate: Txt {
+                  Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: Style.space(11)
+                  text: modelData.when.slice(5, 16).replace("T", " ") + "  " + modelData.transport + (modelData.codec ? " " + modelData.codec.toUpperCase() : "")
+                        + " q" + modelData.quantum + "  " + root.latText(modelData.latency_ms) + "  " + modelData.detected + "/" + modelData.bursts
+                }
+              }
+              Txt {
+                visible: !(root.st && root.st.latency_results && root.st.latency_results.length)
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: root.dim
+                text: "No acoustic measurement yet. Nominal latency (above) is PipeWire's buffer only; the lab measures speaker → air → microphone."
+              }
+            }
+
+            Section {
+              RowLayout { Txt { text: "Codecs & LE Audio"; font.bold: true; Layout.fillWidth: true } Chip { label: "Reload (r)"; onClicked: root.loadCodecs() } }
+              Row2 {
+                k: "Offered by JBL"
+                v: !root.codecInfo ? "…" : root.codecInfo.connected
+                   ? root.codecInfo.offered_by_speaker.map(function(o) { return o.codec.toUpperCase() + (o.codec === root.codecInfo.active ? " (active)" : "") }).join(", ") || "none listed"
+                   : "connect via Bluetooth to read"
+              }
+              Row2 { k: "Adapter"; v: root.codecInfo && root.codecInfo.le_audio ? (root.codecInfo.le_audio.host.chipset || "?") + " · CIS " + (root.codecInfo.le_audio.host.controller_cis_central ? "yes" : "no") + " · BlueZ " + root.codecInfo.le_audio.host.bluez_version : "…" }
+              Row2 { k: "LC3 (LE Audio)"; v: root.codecInfo && root.codecInfo.le_audio ? (root.codecInfo.le_audio.lc3_unicast_possible ? "possible" : "not available") : "…" }
+              Repeater {
+                model: root.codecInfo && root.codecInfo.le_audio ? root.codecInfo.le_audio.blockers : []
+                delegate: Txt { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: root.dim; font.pixelSize: Style.space(11); text: "• " + modelData }
+              }
+            }
+            Txt {
+              Layout.fillWidth: true; wrapMode: Text.WordWrap; color: root.dim
+              text: "c cycle USB-C/Bluetooth/Auto · ←/→ profile · m measure · b USB vs BT · o optimize (each asks twice) · space monitor · p PANIC"
             }
           }
         }

@@ -1,6 +1,6 @@
 # Matriz de testes e funcionalidades
 
-Data: 2026-12-01 · v0.1.0 · Omarchy 4.5.0 · PipeWire 1.6.9 · WirePlumber 0.5.18 · Quickshell 0.3.2 · Python 3.14
+Data: 2026-12-02 · v0.2.0 · Omarchy 4.5.0 · PipeWire 1.6.9 · WirePlumber 0.5.18 · Quickshell 0.3.2 · Python 3.14
 
 **Hardware durante o desenvolvimento:** o Cube Baby e a JBL Boombox 4 **não estavam conectados** ao
 USB. Por isso nenhuma linha abaixo diz "testado no pedal real" ainda. Testes de áudio foram feitos no
@@ -8,7 +8,7 @@ PipeWire real com o microfone do notebook ligado a um **sink nulo** criado para 
 
 Legenda: ✅ passou · ⏳ pendente (precisa do hardware/você) · 🧪 experimental · ❌ não suportado
 
-## Automatizados (CI, hardware simulado) — `python3 -m unittest` → 33/33 ✅
+## Automatizados (CI, hardware simulado) — `python3 -m unittest` → 52/52 ✅
 
 Protocolo (vetor do cuvave-midi, ida e volta de todos os comandos, chip id da captura real do Guitar,
 checksum inválido), pedal (variante, presets, escrita ao vivo volátil e limitada, confirmação para
@@ -58,6 +58,17 @@ IR de reverb com norma L1 ≤ 1), parser MIDI, afinador (E2/A2/G3/E4 ±1 %), med
 | Cores do tema | sim | ✅ (screenshots) | — | — |
 | Instalação idempotente / desinstalação | sim | ✅ instalado 4× | — | — |
 | CPU/RAM | — | 125 µs DSP; supervisor Python ocioso em sleep | — | — |
+| Seletor USB-C / Bluetooth / Auto | sim | ✅ sinks virtuais: troca, 0 duplicados, failover e retorno | ⏳ | — |
+| Persistência da preferência | sim | ✅ unitário | — | — |
+| Conexão Bluetooth pelo BlueZ (`jbl connect bluetooth`) | sim | — | ⏳ caixa desligada | — |
+| Codecs negociados / troca de codec | sim | parcial (lista de plugins) | ⏳ | — |
+| LE Audio / LC3 | diagnóstico | ✅ bloqueado: BlueZ sem BAP, caixa sem PACS/ASCS | — | ❌ hoje |
+| Perfis 64/128/256/512 | sim | ✅ quantum real = pedido; 64 teve xruns (1 de 3) | ⏳ | — |
+| Latency Lab (método) | sim | ✅ microfone virtual 37 ms: erro < 0,01 ms | ⏳ Fifine + JBL | — |
+| Latência acústica USB-C | sim | — | ⏳ | — |
+| Latência acústica Bluetooth | sim | — | ⏳ | — |
+| Optimize Bluetooth | sim | regra de estabilidade unitária | ⏳ | — |
+| Estimativa ponta a ponta com Cube Baby | sim | — | ⏳ | estimativa |
 
 ## Roteiro de validação com hardware (com você)
 
@@ -67,3 +78,5 @@ IR de reverb com norma L1 ≤ 1), parser MIDI, afinador (E2/A2/G3/E4 ±1 %), med
 4. `guitar-studio pedal set gain=2` e conferir que o som muda; `tone undo`.
 5. Só depois, a JBL em modo USB: `guitar-studio start` (vai a 15 % com rampa). Qualquer anomalia:
    `p` / `guitar-studio panic` e registrar.
+6. Latency Lab: Fifine a ~50 cm da caixa, `guitar-studio jbl latency --measure --yes --target usb`,
+   depois `--target bluetooth`; `guitar-studio jbl optimize --yes` só se o Bluetooth se mostrar estável.
