@@ -1,0 +1,69 @@
+# Matriz de testes e funcionalidades
+
+Data: 2026-12-01 · v0.1.0 · Omarchy 4.5.0 · PipeWire 1.6.9 · WirePlumber 0.5.18 · Quickshell 0.3.2 · Python 3.14
+
+**Hardware durante o desenvolvimento:** o Cube Baby e a JBL Boombox 4 **não estavam conectados** ao
+USB. Por isso nenhuma linha abaixo diz "testado no pedal real" ainda. Testes de áudio foram feitos no
+PipeWire real com o microfone do notebook ligado a um **sink nulo** criado para o teste (inaudível).
+
+Legenda: ✅ passou · ⏳ pendente (precisa do hardware/você) · 🧪 experimental · ❌ não suportado
+
+## Automatizados (CI, hardware simulado) — `python3 -m unittest` → 33/33 ✅
+
+Protocolo (vetor do cuvave-midi, ida e volta de todos os comandos, chip id da captura real do Guitar,
+checksum inválido), pedal (variante, presets, escrita ao vivo volátil e limitada, confirmação para
+escrita persistente, **firmware inalcançável sem enviar nenhum byte**, offsets proibidos, IR,
+loopback, variante desconhecida só leitura), motor de timbres (6 músicas pedidas, faixas válidas nas
+duas variantes, TYPE intocado sem rótulos), biblioteca/bundles, timeline, filter-chain (só cortes,
+IR de reverb com norma L1 ≤ 1), parser MIDI, afinador (E2/A2/G3/E4 ±1 %), medidor, CLI JSON.
+
+## Matriz
+
+| Funcionalidade | Implementada | Testada no sistema real | Testada no hardware real | Estado |
+| --- | --- | --- | --- | --- |
+| Detecção do Cube Baby (sysfs) | sim | sim (ausência tratada) | ⏳ | — |
+| Variante pelo chip id | sim | simulador | ⏳ | — |
+| Comunicação MIDI (rawmidi) | sim | — | ⏳ | — |
+| Leitura de presets | sim | simulador | ⏳ | — |
+| Edição volátil ao vivo | sim | simulador | ⏳ | — |
+| Salvar presets (backup + `--yes` + verificação) | sim | simulador | ⏳ | — |
+| Backup completo (presets + IRs) | sim | simulador | ⏳ | — |
+| IR export/import (dry run, backup, verificação) | sim | simulador | ⏳ | — |
+| USB loopback | sim | simulador | ⏳ | — |
+| Bypass (aproximação de DI) | sim | simulador | ⏳ | 🧪 |
+| Seleção do preset ativo por USB | não | — | — | ❌ sem comando documentado |
+| Eventos de footswitch/knob | monitor passivo | — | ⏳ | 🧪 |
+| Detecção da JBL (USB/BT) | sim | sim (ausente; pareada não conectada) | ⏳ | — |
+| Bateria da JBL | via BlueZ | sim (sem valor exposto) | ⏳ | — |
+| EQ/energia da JBL | não | — | — | ❌ |
+| Roteamento de monitoramento | sim | ✅ mic → sink nulo | ⏳ | — |
+| Início em mudo + links após mudo | sim | ✅ | ⏳ | — |
+| Rampas de volume | sim | ✅ | ⏳ | — |
+| Teto de 20 % | sim | ✅ (pedido 50/80 → 0,2) | ⏳ | — |
+| Pânico | sim | ✅ 0,22 s | ⏳ | — |
+| Hotplug / reconexão sem fallback | sim | ✅ (sink removido e recriado) | ⏳ | — |
+| Latência solicitada vs medida | sim | ✅ 256 → quantum 256 @ 48 kHz = 5,33 ms | ⏳ | — |
+| Medidor / clipping | sim | ✅ (mic interno a +30 dB marcou clip) | ⏳ | — |
+| Afinador | sim | unitário | ⏳ | — |
+| FX Linux (gate/drive/EQ/delay/reverb) | sim | ✅ carregado e rodando, 125 µs/ciclo | ⏳ escuta | — |
+| Cab IR no Linux | sim | unitário (render) | ⏳ | — |
+| Compressor / chorus / pitch / NAM | detecção de LV2 | — | — | ❌ sem LV2 instalado |
+| Looper | não | — | — | ❌ (roadmap) |
+| Gravação WAV/FLAC | sim | — | ⏳ | — |
+| Backing tracks / metrônomo | sim | — | ⏳ | — |
+| Automação por timestamp | sim | unitário | ⏳ | — |
+| AI Tone Studio | sim | ✅ CLI | ⏳ escuta | aproximação |
+| Plugin QML carrega no Omarchy | sim | ✅ (sem erros no log do shell) | — | — |
+| Navegação por teclado | sim | parcial (abas via IPC) | ⏳ uso | — |
+| Cores do tema | sim | ✅ (screenshots) | — | — |
+| Instalação idempotente / desinstalação | sim | ✅ instalado 4× | — | — |
+| CPU/RAM | — | 125 µs DSP; supervisor Python ocioso em sleep | — | — |
+
+## Roteiro de validação com hardware (com você)
+
+1. Conectar o Cube Baby: `guitar-studio doctor` e `guitar-studio pedal info`.
+2. `guitar-studio pedal backup` (sem escrita).
+3. **Fones de ouvido**, não a JBL: `guitar-studio start --output <fone>` com volume 10.
+4. `guitar-studio pedal set gain=2` e conferir que o som muda; `tone undo`.
+5. Só depois, a JBL em modo USB: `guitar-studio start` (vai a 15 % com rampa). Qualquer anomalia:
+   `p` / `guitar-studio panic` e registrar.
