@@ -21,13 +21,13 @@ IR de reverb com norma L1 ≤ 1), parser MIDI, afinador (E2/A2/G3/E4 ±1 %), med
 
 | Funcionalidade | Implementada | Testada no sistema real | Testada no hardware real | Estado |
 | --- | --- | --- | --- | --- |
-| Detecção do Cube Baby (sysfs) | sim | sim (ausência tratada) | ⏳ | — |
-| Variante pelo chip id | sim | simulador | ⏳ | — |
-| Comunicação MIDI (rawmidi) | sim | — | ⏳ | — |
-| Leitura de presets | sim | simulador | ⏳ | — |
-| Edição volátil ao vivo | sim | simulador | ⏳ | — |
-| Salvar presets (backup + `--yes` + verificação) | sim | simulador | ⏳ | — |
-| Backup completo (presets + IRs) | sim | simulador | ⏳ | — |
+| Detecção do Cube Baby (sysfs) | sim | sim (ausência tratada) | ✅ 301a:5555 | — |
+| Variante pelo chip id | sim | simulador | ✅ `0x4F06` = Guitar | — |
+| Comunicação MIDI (rawmidi) | sim | — | ✅ identify/status/leituras; respostas perdidas ocasionais → 2 novas tentativas só em leituras | — |
+| Leitura de presets | sim | simulador | ✅ salvos A/B/C; **RAM ao vivo lê zeros** (somente escrita) | estado ao vivo = estimativa |
+| Edição volátil ao vivo | sim | simulador | ✅ ACK do pedal (escrita do mesmo valor salvo); ⏳ efeito audível com você | — |
+| Salvar presets (backup + `--yes` + verificação) | sim | simulador | ✅ recusa sem edições (não grava zeros); ⏳ gravação real com você | corrigido na 0.3.0 |
+| Backup completo (presets + IRs) | sim | simulador | ✅ 20,7 s, 3 novas tentativas de leitura | — |
 | IR export/import (dry run, backup, verificação) | sim | simulador | ⏳ | — |
 | USB loopback | sim | simulador | ⏳ | — |
 | Bypass (aproximação de DI) | sim | simulador | ⏳ | 🧪 |

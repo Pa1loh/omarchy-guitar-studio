@@ -68,7 +68,7 @@ Tamanho de bloco por chip id: `0x4F06` e `0x4FCE` usam 128 bytes (leituras de 11
 | 0 | `0x69000` + n×`0x1000` | 8 × 4 KiB | IRs (ver §7) | leitura; escrita com `--yes` + backup | terceiros |
 | 0 | resto (512 KiB) | — | **firmware** | **bloqueado no código** | terceiros |
 | 5 | `0x00` | 48 | presets A/B/C, 16 bytes cada — persistente | leitura; escrita com `--yes` + backup | terceiros |
-| 5 | `0x80000000` + slot×16 + off | 1 | mesmo byte, **aplicado ao vivo** (RAM) | escrita 1 byte, offsets 0–12 | terceiros |
+| 5 | `0x80000000` + slot×16 + off | 1 | mesmo byte, **aplicado ao vivo** (RAM) — **somente escrita**: a leitura devolve zeros no pedal real | escrita 1 byte, offsets 0–12; nunca lido como estado | terceiros (escrita) · **pedal real** (leitura = zeros, 2026-12-02) |
 
 Chip ids: **Cube Baby (Guitar) = `0x4F06`** (decodificado da captura real `003-cubesuite-startup` do
 cubecontrol), **Cube Baby AC = `0x4FCE`** (cubebaby-editor). Variantes desconhecidas ficam em modo
@@ -104,6 +104,21 @@ fase mínima (cubebaby-editor) ainda não implementada.
 → 0x23 b0 0x2100 20   ← info de flash (chip id, base de IR)
 → 0x12            ← status
 ```
+
+## 8b. Observações no pedal real (Cube Baby Guitar, chip `0x4F06`, 2026-12-02)
+
+- `identify` → `"SINCO-CubeBaby"` + extra `01 13 14 15 16 17 18 19`; info de flash `0x4F06`,
+  `0x30000`, `0x60000`, IR em `0x69000` — **confirma** o mapa de terceiros.
+- Status `0x12` → `01 00 00 00 00 00` em todas as leituras, também após escrita ao vivo: **não indica o
+  preset ativo** (ver issue #5).
+- RAM ao vivo (banco 5, `0x80000000`, 48 bytes) → **sempre zeros**, inclusive logo após uma escrita ao
+  vivo confirmada com ACK. A região é tratada como **somente escrita**: o estado ao vivo mostrado pelo
+  projeto é uma **estimativa** (presets salvos + edições enviadas e confirmadas nesta conexão USB),
+  reiniciada a cada reconexão. Mexer nos knobs do próprio pedal não é visível por USB.
+- Leituras longas (backup das 8 IRs, 290 leituras de 113 bytes): de vez em quando a resposta não chega
+  (3 em 290; duas vezes no deslocamento `0xA98` de um setor). Reenviar a mesma leitura funciona na hora →
+  leituras têm até 2 novas tentativas. **Escritas nunca são repetidas.**
+- Presets salvos lidos com sucesso (backup `original` local, não publicado).
 
 ## 9. Desconhecido / não implementado
 

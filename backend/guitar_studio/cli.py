@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, paths
+from . import __version__, jobs, paths
 from .audio import analysis, media, monitor
 from .audio import pipewire as pw
 from .cubebaby import ir as irmod
@@ -213,12 +213,16 @@ def cmd_stop(a):
 
 
 def cmd_panic(a):
+    # 1. cancel epoch + SIGTERM to lab/benchmark/optimizer jobs: none of them may start a new sound
+    stopped = jobs.cancel_all("panic")
+    # 2. monitoring supervisor (mute first, then tear down)
     res = monitor.stop(panic=True)
+    # 3. any test stream still alive (safety net if a job was killed before its cleanup ran)
     subprocess.run(["pkill", "-f", "node.name=ogs.lab."], capture_output=True)
     media.backing_stop()
     media.metronome_stop()
-    paths.log("panic")
-    emit(a, {**res, "backing": "stopped", "metronome": "stopped"})
+    paths.log("panic", jobs=[j["kind"] for j in stopped])
+    emit(a, {**res, "jobs_cancelled": stopped, "backing": "stopped", "metronome": "stopped"})
 
 
 def cmd_volume(a):
@@ -310,10 +314,11 @@ def cmd_pedal(a):
         elif act == "inspect":
             out = {"flash_info": ped.info.to_dict(), "status_raw": ped.status().hex(" "),
                    "presets_persistent_raw": ped.read_presets(False).hex(" "),
-                   "presets_live_raw": ped.read_presets(True).hex(" "), "loopback": ped.loopback()}
+                   "live_ram_raw": ped.read_live_ram().hex(" "), "loopback": ped.loopback(),
+                   "live_ram_note": "the live region is write-only on the real pedal (reads return zeros)"}
             if ped.variant:
                 out["presets_persistent"] = ped.presets(False)
-                out["presets_live"] = ped.presets(True)
+                out["presets_live_estimated"] = out["presets_live"] = ped.presets(True)
                 out["live_differs_from_saved"] = [s for s in SLOTS if out["presets_live"][s] != out["presets_persistent"][s]]
             irs = []
             for i in range(8):
@@ -343,11 +348,14 @@ def cmd_pedal(a):
         elif act == "save":
             if not a.yes:
                 raise CliError("saving writes the pedal's persistent preset memory. A backup is taken first. Re-run with --yes")
+            live, saved = ped.read_presets(live=True), ped.read_presets(live=False)
+            if live == saved:
+                raise CliError("nothing to save: no live edits were sent by Guitar Studio since the pedal was plugged in "
+                               "(the pedal's live RAM cannot be read, so changes made on the pedal itself are not known)")
             b = session.backup(ped, include_irs=False, label="before-save")
-            live = ped.read_presets(live=True)
             ped.save_presets(live, confirmed=True)
             paths.log("pedal.save", backup=str(b))
-            emit(a, {"saved": True, "backup": str(b)})
+            emit(a, {"saved": True, "backup": str(b), "source": "saved presets + edits sent by Guitar Studio"})
         elif act == "restore":
             if not a.yes:
                 raise CliError("restore overwrites the pedal's saved presets with the backup. Re-run with --yes")
@@ -742,17 +750,22 @@ def cmd_jbl(a):
                    "note": "nominal = PipeWire quantum; acoustic = Latency Lab (jbl latency --measure --yes)"}
             return emit(a, out)
         node = _lab_sink(a, c)
-        r = latencylab.measure(node.name, _lab_mic(a), confirmed=a.yes, bursts=a.bursts,
-                               volume=a.volume or min(12, c["volume_cap"]), quantum=a.quantum or c["latency"], cfg=c)
+        with jobs.job("latency-lab") as j:
+            r = latencylab.measure(node.name, _lab_mic(a), confirmed=a.yes, bursts=a.bursts,
+                                   volume=a.volume or min(12, c["volume_cap"]), quantum=a.quantum or c["latency"],
+                                   cfg=c, job=j)
         r["verdict"] = latencylab.verdict((r.get("latency_ms") or {}).get("median"))
         return emit(a, r)
     if act == "benchmark":
-        return emit(a, latencylab.benchmark(_lab_mic(a), confirmed=a.yes, cfg=c, bursts=a.bursts,
-                                            volume=a.volume or min(12, c["volume_cap"]), quantum=a.quantum))
+        with jobs.job("benchmark") as j:
+            return emit(a, latencylab.benchmark(_lab_mic(a), confirmed=a.yes, cfg=c, bursts=a.bursts,
+                                                volume=a.volume or min(12, c["volume_cap"]), quantum=a.quantum,
+                                                job=j))
     if act == "optimize":
         prog = None if a.json else (lambda m: print(f"  testing {m} ...", file=sys.stderr))
-        return emit(a, latencylab.optimize(_lab_mic(a), confirmed=a.yes, cfg=c, bursts=min(a.bursts, 8),
-                                           volume=a.volume or min(12, c["volume_cap"]), progress=prog))
+        with jobs.job("bt-optimize") as j:
+            return emit(a, latencylab.optimize(_lab_mic(a), confirmed=a.yes, cfg=c, bursts=min(a.bursts, 8),
+                                               volume=a.volume or min(12, c["volume_cap"]), progress=prog, job=j))
     if act == "results":
         return emit(a, latencylab.results(50))
     if act == "restore-defaults":
@@ -847,7 +860,10 @@ def cmd_ui_state(a):
                 if ped.variant:
                     live, saved = ped.presets(True), ped.presets(False)
                     out["pedal"]["live"] = live
+                    out["pedal"]["saved"] = saved
+                    out["pedal"]["live_source"] = "estimated"
                     out["pedal"]["modified"] = [s for s in SLOTS if live[s] != saved[s]]
+                    out["pedal"]["read_retries"] = ped.retries
         except PedalError as e:
             out["pedal"]["error"] = str(e)
     try:
@@ -1088,6 +1104,13 @@ def _post_parse(a):
         raise CliError(f"setlist {a.action} <name>")
 
 
+def _fail(a, msg: str, kind: str, **extra) -> None:
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": False, "error": msg, "type": kind, **extra}))
+    else:
+        print(f"guitar-studio: {msg}", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     parser = build_parser()
     a = parser.parse_args(argv)
@@ -1095,12 +1118,16 @@ def main(argv=None) -> int:
         _post_parse(a)
         rc = a.fn(a)
         return int(rc or 0)
+    except jobs.Cancelled as e:
+        _fail(a, str(e), "Cancelled", cancelled=True)
+        return 3
     except (CliError, PedalError, monitor.MonitorError, pw.PipeWireError, latencylab.LabError, FileNotFoundError, ValueError,
             RuntimeError) as e:
-        if getattr(a, "json", False):
-            print(json.dumps({"ok": False, "error": str(e), "type": type(e).__name__}))
-        else:
-            print(f"guitar-studio: {e}", file=sys.stderr)
+        _fail(a, str(e), type(e).__name__)
         return 2
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as e:
+        # unexpected but known failure classes: still a clean, machine-readable error (never a traceback)
+        _fail(a, f"{type(e).__name__}: {e}", type(e).__name__)
+        return 1
     except KeyboardInterrupt:
         return 130

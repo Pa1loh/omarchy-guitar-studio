@@ -15,7 +15,8 @@ def pedal(variant=GUITAR):
     importlib.reload(paths)
     m = MockPedal(variant)
     m._store = lambda: None
-    ped = CubeBaby(m)
+    from guitar_studio.cubebaby.livestate import Journal
+    ped = CubeBaby(m, journal=Journal("test", file=paths.RUNTIME / "journal.json"))
     ped.connect()
     return ped, m
 
@@ -90,3 +91,50 @@ class PedalTest(unittest.TestCase):
         self.assertIsNone(ped.variant)
         with self.assertRaises(Exception):
             ped.set_live("A", "gain", 1)
+
+
+class LiveStateRegressionTest(unittest.TestCase):
+    """Real hardware (chip 0x4F06, 2026-12-02): the live RAM reads back as zeros."""
+
+    def test_live_ram_reads_zero_but_estimate_tracks_edits(self):
+        ped, _ = pedal()
+        self.assertEqual(ped.read_live_ram(), bytes(48))
+        self.assertEqual(ped.presets(live=True), ped.presets(live=False))  # no edits yet: estimate == saved
+        ped.set_live("A", "tone", 2)
+        est = ped.presets(live=True)
+        self.assertEqual(est["A"]["tone"], 2)
+        self.assertEqual(est["B"], ped.presets(live=False)["B"])
+
+    def test_save_never_writes_zeros_from_live_ram(self):
+        ped, m = pedal()
+        saved_before = bytes(m.persistent)
+        ped.set_live("C", "gain", 5)
+        ped.save_presets(ped.read_presets(live=True), confirmed=True)
+        self.assertNotEqual(bytes(m.persistent), bytes(48))
+        self.assertEqual(m.persistent[32 + 1], 5)
+        self.assertEqual(bytes(m.persistent[:32]), saved_before[:32])
+        self.assertEqual(ped.journal.slots, {}, "journal cleared after save")
+
+    def test_journal_resets_when_pedal_is_replugged(self):
+        from guitar_studio.cubebaby.livestate import Journal
+        f = pedal()[0].journal.file
+        j = Journal("boot:1:10", file=f)
+        j.record("A", "gain", 3)
+        self.assertEqual(Journal("boot:1:10", file=f).slots, {"A": {"gain": 3}})
+        self.assertEqual(Journal("boot:1:11", file=f).slots, {})
+
+    def test_dropped_read_reply_is_retried(self):
+        ped, m = pedal()
+        orig, dropped = m.send, []
+
+        def flaky(msg):
+            fr = p.decode(msg)
+            if fr.cmd == p.CMD_READ and not dropped:
+                dropped.append(fr)  # swallow the first read: no reply, like the real pedal sometimes
+                return
+            orig(msg)
+        m.send = flaky
+        ped.read_ir_slot(0)
+        self.assertEqual(len(dropped), 1)
+        self.assertEqual(ped.retries, 1)
+
