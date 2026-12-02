@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+reverse-engineering/captures/
+*.pcap
+*.pcapng
+*.bin
+!tests/fixtures/*.bin
+.venv/
