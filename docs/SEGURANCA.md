@@ -15,6 +15,11 @@
 | Efeitos Linux | todo estágio com ganho ≤ 1 (EQ só corta; reverb com IR de norma L1 = 1); drive é cortado em ±0,5; clamp final em ±1; volume aplicado **depois** dos efeitos | testes |
 | Volume do pedal | aplicar um timbre **preserva** o VOLUME atual do pedal, salvo `--with-volume` | código |
 
+| Troca USB-C/Bluetooth | rampa até 0, mudo, remove todos os links antigos, liga o novo, verifica que há **um** destino só, sobe em rampa | medido (sinks virtuais) |
+| Latency Lab | só com `--yes` (painel: dois toques); chirps de 40 ms com janela de Hann a −10 dBFS × volume ≤ teto; aborta se a saída sumir; perda de áudio → `jbl.incident` e "não repita"; `panic` também mata o laboratório | testes + código |
+| Codec Bluetooth | só entre os que a caixa anunciou; perfil original salvo antes; `jbl restore-defaults` | código |
+| Configuração global | `clock.quantum`, `main.conf` do BlueZ e configs do WirePlumber **não** são escritos | código |
+
 O limite de software **não** é proteção física. Para desenvolvimento e sessões longas use fones ou
 outra caixa (`guitar-studio route output <sink>`).
 
