@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0 — 2026-12-02
+
+Product redesign and hardware findings.
+
+- **New UI.** Quick Panel in the bar (input/output cards, A/B/C presets, big monitoring switch, volume knob,
+  segmented meter, USB-C/Bluetooth/Auto switch, PANIC) and a native **Studio** window (Quickshell
+  `FloatingWindow`) with six views: Studio (signal chain with circular knobs, effect LEDs, Linux FX, IR
+  manager), Tone Library, Practice (tuner, recording, metronome, backing tracks; looper marked as not
+  implemented), JBL (transport, battery, profiles, Latency Lab, codecs), Settings and Dev Tools.
+- Design system in `qml/components/` (ThemeTokens, EffectKnob, EffectBlock, PresetCard, LevelMeter,
+  TransportSwitch, StudioButton, StatusIndicator, DeviceCard, …). Follows the Omarchy theme or a purple
+  *Studio* theme. Keyboard navigation with visible focus, tooltips, busy states.
+- The panel confirms success only after the backend does (exit code + valid JSON + no `ok:false`), reverts
+  optimistic values on failure, and binds debounced pedal writes to the slot they were made on.
+- **Demo mode** (`ui-state --demo <scenario>` or Settings): labelled illustrative data for visual review;
+  hardware commands are blocked while it is on.
+- `preset rename`, `backing list`; `ui-state` now degrades per section (PipeWire down no longer blanks the panel).
+- Hardware: the real Cube Baby's live RAM reads back as zeros (write-only); live state is now an estimate
+  (saved preset + acknowledged edits). Read retries for dropped MIDI replies. `pedal save` refuses when
+  there is nothing to save (previously it could have written zeros).
+- PANIC cancels every running job (supervisor start, playback, Latency Lab, benchmark, Bluetooth optimize);
+  a cancelled process never starts new playback; the Lab stops early on acoustic loss.
+- CI: QML job (Node unit tests for the panel logic, qmltestrunner interaction tests, qmllint).
+
 ## 0.2.0 — 2026-12-02
 
 JBL dual transport and latency engineering.

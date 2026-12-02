@@ -3,16 +3,18 @@
 Native Omarchy guitar studio with reverse-engineered MIDI pedal control, USB audio routing, tone
 management, DSP effects and JBL integration.
 
-![Pedal Studio](assets/screenshots/pedal-studio.png)
+![Studio view](assets/screenshots/studio.png)
 
 Local-first, keyboard-first, no Electron, no telemetry, no cloud. A Quickshell/QML bar widget for
 [Omarchy](https://omarchy.org) on top of a first-class CLI (`guitar-studio`), written in Python with
 the standard library only. Real-time DSP runs inside PipeWire (C), never in a Python loop.
 
-> **Status: v0.1.0 — MVP.** Built and tested against a simulated pedal and the real PipeWire graph.
-> Validation on the maintainer's physical Cube Baby and JBL Boombox 4 is **pending** — see the
-> [test matrix](docs/MATRIZ-DE-TESTES.md). Nothing here is presented as working on hardware until it
-> has been measured there.
+> **Status: v0.3.0.** Redesigned UI (Quick Panel in the bar + Studio window). The real Cube Baby Guitar
+> (`0x4F06`) has been identified, read and backed up on the maintainer's machine; live edits are sent
+> but the pedal's live memory reads back as zeros, so live values in the UI are **estimates** (saved
+> preset + acknowledged edits). Audible verification of edits, footswitch capture and any acoustic JBL
+> measurement are still **pending** — see the [test matrix](docs/MATRIZ-DE-TESTES.md). Nothing here is
+> presented as working on hardware until it has been measured there.
 
 ## What it does
 
@@ -27,15 +29,20 @@ the standard library only. Real-time DSP runs inside PipeWire (C), never in a Py
 | **Practice** | Chromatic tuner (EADGBE), level meter with clip hold, metronome, WAV/FLAC recording, backing tracks with independent capped volume, tone automation by timestamp (local clock or MPRIS) |
 | **JBL Boombox 4** | Status (USB, firmware revision, Bluetooth, battery via BlueZ). **USB-C / Bluetooth / Auto** output switch without restarting: ramped, verified single route, automatic failover and return. Codec + LE Audio readiness diagnostics. Performance profiles (64/128/256/512 frames per stream) |
 | **Latency Lab** | Acoustic latency with a microphone (Fifine): matched filter in one graph cycle, median/P95/jitter/xruns, nominal vs measured, JSON export, USB-C vs Bluetooth benchmark, **Optimize Bluetooth** (fastest *stable* codec × quantum). Opt-in, low-volume, aborts on device loss |
-| **Omarchy** | Bar widget with Dashboard, Pedal Studio, Tone Library and Dev Tools (read-only), theme colours, full keyboard control, IPC, optional Hyprland bindings, Guitar Mode scene |
+| **Omarchy** | **Quick Panel** in the bar (monitoring, volume, presets, USB-C/Bluetooth/Auto, PANIC) and a native **Studio** window with six views: Studio, Tone Library, Practice, JBL, Settings and Dev Tools. Follows the Omarchy theme or a purple *Studio* theme, full keyboard control with visible focus, IPC, demo mode for reviews |
 
-| Dashboard | Tone Library | Dev Tools | JBL & Latency Lab |
+| Quick Panel | Practice | JBL & Latency Lab | Tone Library |
 | --- | --- | --- | --- |
-| ![](assets/screenshots/dashboard.png) | ![](assets/screenshots/tone-library.png) | ![](assets/screenshots/dev-tools.png) | ![](assets/screenshots/jbl-latency.png) |
+| ![](assets/screenshots/quick-panel.png) | ![](assets/screenshots/practice.png) | ![](assets/screenshots/jbl-latency.png) | ![](assets/screenshots/tone-library.png) |
 
-*Screenshots are real captures of the plugin running in Omarchy 4.5. The pedal shown is the built-in
-simulator (labelled "simulated" in the UI) because no pedal was connected when they were taken. The JBL tab
-shows the real state at capture time: speaker paired but not connected, Fifine not connected.*
+| Real state, Omarchy theme | Settings | Dev Tools | Error state |
+| --- | --- | --- | --- |
+| ![](assets/screenshots/studio-omarchy-real.png) | ![](assets/screenshots/settings.png) | ![](assets/screenshots/dev-tools.png) | ![](assets/screenshots/state-error.png) |
+
+*All screenshots are real captures of the plugin running in Omarchy 4.5 (Quickshell 0.3.2). Images in the
+purple Studio theme use **demo mode** (Settings → Demo mode): every screen carries a "DEMO DATA" badge and
+the numbers are illustrative, not measurements. The Omarchy-theme captures show the real state at capture
+time: real Cube Baby connected, JBL and Fifine not connected.*
 
 > **Latency results:** the Latency Lab method was validated on the real PipeWire graph with a virtual
 > microphone of known delay (error < 0.01 ms). **No acoustic measurement of the JBL has been published yet**;

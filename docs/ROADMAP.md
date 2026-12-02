@@ -1,5 +1,13 @@
 # Roadmap
 
+## v0.3.0 — Product design ✅ código · ⏳ aprovação visual
+- [x] Quick Panel na barra + janela Studio nativa (6 telas) · [x] design system em `qml/components/`
+- [x] Modo demo rotulado · [x] testes QML no CI · [x] PANIC cancela todos os jobs
+- [x] Cube Baby real: identificação, leitura dos presets, backup (live RAM é só escrita → estado estimado)
+- [ ] Aprovação visual do proprietário (#18)
+- [ ] Edição ao vivo audível (fones) · captura de knobs/footswitches (#1–#6)
+- [ ] Medição acústica da JBL com o Fifine (#11) · bateria/EQ/energia só com comando comprovado (#24)
+
 ## P0 — MVP (v0.1.0) ✅ código · ⏳ validação no hardware
 - [x] Detecção e identificação de variante (Guitar/AC) · [x] protocolo validado contra vetores e capturas de terceiros
 - [x] Backup das regiões acessíveis · [x] comunicação MIDI (rawmidi) · [x] roteamento de áudio seguro

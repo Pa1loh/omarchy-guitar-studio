@@ -400,7 +400,7 @@ def _pedal_ir(a, ped):
             out.append({"slot": i, **rec})
         emit(a, out)
     elif a.ir_action == "export":
-        dest = Path(a.dest or ".")
+        dest = Path(a.dest or ".").expanduser()
         dest.mkdir(parents=True, exist_ok=True)
         files = []
         for i in ([a.slot] if a.slot is not None else range(8)):
@@ -415,6 +415,7 @@ def _pedal_ir(a, ped):
     elif a.ir_action == "import":
         if a.slot is None:
             raise CliError("--slot is required")
+        a.file = str(Path(a.file).expanduser())
         record, info = irmod.wav_to_record(a.file, distance=a.distance)
         if not a.yes:
             emit(a, {"dry_run": True, "slot": a.slot, **info,
@@ -490,6 +491,15 @@ def cmd_preset(a):
         paths.save_config(c)
         emit(a, {"edit_slot": s, "note": "Selects the slot that live edits and tones target. Switching the pedal's "
                                          "active preset over USB is not documented; use the pedal's switch."})
+        return
+    if a.action == "rename":
+        s_ = (a.slot or "").upper()
+        slot_index(s_)
+        names = dict(c.get("slot_names") or {})
+        names[s_] = (a.name or "").strip()[:32]
+        c["slot_names"] = names
+        paths.save_config(c)
+        emit(a, {"slot_names": names, "note": "names are stored by Guitar Studio; the pedal has no preset names"})
         return
     if a.action == "list":
         with session.open_pedal() as ped:
@@ -664,7 +674,7 @@ def cmd_record(a):
 def cmd_backing(a):
     c = cfg()
     if a.action == "play":
-        emit(a, media.backing_play(c, a.file, a.volume, a.output))
+        emit(a, media.backing_play(c, str(Path(a.file).expanduser()), a.volume, a.output))
     elif a.action == "stop":
         emit(a, media.backing_stop())
     elif a.action == "volume":
@@ -673,6 +683,8 @@ def cmd_backing(a):
         emit(a, media.backing_volume(c, a.percent))
     elif a.action == "status":
         emit(a, media.backing_status())
+    elif a.action == "list":
+        emit(a, media.backing_list())
 
 
 def cmd_metronome(a):
@@ -843,13 +855,38 @@ def _mqtt_publish(payload: dict):
 def cmd_ui_state(a):
     """Single JSON snapshot for the Omarchy panel."""
     c = cfg()
-    out = {"version": __version__, "config": {k: c.get(k) for k in ("volume", "volume_cap", "latency", "slot",
-                                                                    "input", "output", "backing_volume", "amp_type_labels")},
-           "monitor": monitor.status(), "jbl": boombox.status(), "record": media.record_status(),
-           "transport": jbltr.status(c), "profile": c.get("perf_profile", "balanced"),
-           "bt_optimized": c.get("bt_optimized"), "latency_results": latencylab.results(4),
-           "lab_mic": (lambda m: m.description if m else None)(latencylab.find_mic()),
-           "backing": media.backing_status(), "fx": chain.merged(c.get("fx", {}))}
+    scenario = a.demo or c.get("demo_mode")
+    if scenario:
+        from . import demo
+        a.json = True
+        a.compact = True
+        return emit(a, demo.snapshot(scenario, c, __version__))
+    out = {"version": __version__, "demo": None,
+           "config": {k: c.get(k) for k in ("volume", "volume_cap", "latency", "slot", "input", "output",
+                                            "backing_volume", "backing_cap", "amp_type_labels", "slot_names",
+                                            "ui_theme", "demo_mode", "simulate_pedal", "jbl_auto_bluetooth")},
+           "profile": c.get("perf_profile", "balanced"), "bt_optimized": c.get("bt_optimized"),
+           "fx": chain.merged(c.get("fx", {})), "errors": {}}
+
+    # Each section degrades on its own: one unavailable service (PipeWire down, BlueZ missing)
+    # must not blank the whole panel. The error is reported per section for the UI.
+    def section(key, fn, fallback=None):
+        try:
+            out[key] = fn()
+        except Exception as e:  # noqa: BLE001 - reported to the UI, never swallowed silently
+            out[key] = fallback
+            out["errors"][key] = str(e) or type(e).__name__
+
+    section("metronome", media.metronome_status, {"running": False})
+    section("recordings", lambda: media.recordings()[:5], [])
+    section("jobs", jobs.running, [])
+    section("monitor", monitor.status, {"running": False})
+    section("jbl", boombox.status, None)
+    section("record", media.record_status, {"running": False})
+    section("transport", lambda: jbltr.status(c), None)
+    section("latency_results", lambda: latencylab.results(4), [])
+    section("lab_mic", lambda: (lambda m: m.description if m else None)(latencylab.find_mic()), None)
+    section("backing", media.backing_status, {"running": False})
     loc = session.locate()
     out["pedal"] = {"connected": loc["present"], "mock": loc.get("mock", False)}
     if loc["present"] and a.pedal:
@@ -941,7 +978,7 @@ def build_parser() -> argparse.ArgumentParser:
     mi.add_argument("-n", type=int, default=100)
 
     pr = add("preset", cmd_preset, "pedal presets A/B/C")
-    pr.add_argument("action", choices=["list", "select", "export", "import"])
+    pr.add_argument("action", choices=["list", "select", "export", "import", "rename"])
     pr.add_argument("slot", nargs="?")
     pr.add_argument("--file")
     pr.add_argument("--name")
@@ -980,7 +1017,7 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--name")
 
     bk = add("backing", cmd_backing, "local backing tracks (opt-in playback, capped volume)")
-    bk.add_argument("action", choices=["play", "stop", "volume", "status"])
+    bk.add_argument("action", choices=["play", "stop", "volume", "status", "list"])
     bk.add_argument("file", nargs="?")
     bk.add_argument("--volume", type=float)
     bk.add_argument("--output")
@@ -1019,6 +1056,7 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--open-panel", action="store_true")
 
     ui = add("ui-state", cmd_ui_state, "JSON snapshot for the Omarchy panel")
+    ui.add_argument("--demo", help="labelled demo snapshot: studio | offline | error | lab (no hardware access)")
     ui.add_argument("--pedal", action="store_true")
     ui.add_argument("--tones", action="store_true")
 
@@ -1088,6 +1126,8 @@ def _post_parse(a):
                 raise CliError("tone import <file>")
     if a.cmd == "preset" and a.action == "select" and not a.slot:
         raise CliError("preset select A|B|C")
+    if a.cmd == "preset" and a.action == "rename" and (not a.slot or a.name is None):
+        raise CliError('preset rename A --name "Clean"')
     if a.cmd == "preset" and a.action == "import" and not a.file:
         a.file = a.slot
         if not a.file:

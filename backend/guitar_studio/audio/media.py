@@ -194,6 +194,29 @@ def metronome_start(cfg: dict, bpm: float, beats: int = 4, volume: float | None 
     return {"running": True, "bpm": bpm, "beats": beats, "volume": vol}
 
 
+def metronome_status() -> dict:
+    st = _alive(METRO_STATE)
+    return {"running": bool(st), **(st or {})}
+
+
+AUDIO_EXT = (".wav", ".flac", ".mp3", ".ogg", ".opus", ".m4a")
+
+
+def backing_dirs() -> list[Path]:
+    return [Path.home() / "Music" / "Backing", Path.home() / "Music" / "backing", paths.DATA / "backing"]
+
+
+def backing_list(limit: int = 200) -> dict:
+    """Audio files the user put in ~/Music/Backing (or the app's data dir). Never scans elsewhere."""
+    files = []
+    for d in backing_dirs():
+        if d.is_dir():
+            for p in sorted(d.rglob("*")):
+                if p.suffix.lower() in AUDIO_EXT and p.is_file():
+                    files.append({"file": str(p), "name": p.stem, "dir": str(d), "bytes": p.stat().st_size})
+    return {"dirs": [str(d) for d in backing_dirs()], "files": files[:limit]}
+
+
 def metronome_stop() -> dict:
     st = _alive(METRO_STATE)
     if st:
