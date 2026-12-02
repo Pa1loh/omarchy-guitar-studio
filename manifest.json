@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "pa1loh.guitar-studio",
+  "name": "Guitar Studio",
+  "version": "0.1.0",
+  "author": "pa1loh",
+  "license": "GPL-3.0-or-later",
+  "homepage": "https://github.com/pa1loh/omarchy-guitar-studio",
+  "description": "Native Omarchy guitar studio with reverse-engineered MIDI pedal control, USB audio routing, tone management, DSP effects and JBL integration.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "qml/Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Guitar Studio",
+    "description": "Cube Baby pedal control, safe live monitoring to any speaker, tone library, tuner and dev tools.",
+    "category": "Audio",
+    "aliases": [
+      "guitar",
+      "cube-baby",
+      "pedal"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
