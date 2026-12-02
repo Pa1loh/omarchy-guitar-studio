@@ -59,7 +59,7 @@ FocusScope {
               GradientStop { position: 0; color: shell.t.accentStrong }
               GradientStop { position: 1; color: Qt.darker(shell.t.accent, 1.35) }
             }
-            Text { anchors.centerIn: parent; text: shell.t.icon("guitar"); color: shell.t.onAccent; font.family: shell.t.monoFamily; font.pixelSize: shell.t.px(22) }
+            Text { anchors.centerIn: parent; text: shell.t.icon("guitar"); color: shell.t.accentText; font.family: shell.t.monoFamily; font.pixelSize: shell.t.px(22) }
           }
           ColumnLayout {
             spacing: 0
@@ -201,7 +201,7 @@ FocusScope {
       implicitHeight: (children.length ? children[0].implicitHeight : 0) + sv.t.s4 + sv.t.s6
       // children receive `width: parent.width`; pad them
       Component.onCompleted: {
-        for (var i = 0; i < children.length; i++) {
+        for (let i = 0; i < children.length; i++) {
           children[i].x = sv.t.s5
           children[i].y = sv.t.s4
           children[i].width = Qt.binding(function() { return holder.width - sv.t.s5 * 2 })

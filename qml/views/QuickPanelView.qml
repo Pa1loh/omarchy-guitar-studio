@@ -25,7 +25,7 @@ Item {
           GradientStop { position: 0; color: q.t.accentStrong }
           GradientStop { position: 1; color: Qt.darker(q.t.accent, 1.35) }
         }
-        Text { anchors.centerIn: parent; text: q.t.icon("guitar"); color: q.t.onAccent; font.family: q.t.monoFamily; font.pixelSize: q.t.px(20) }
+        Text { anchors.centerIn: parent; text: q.t.icon("guitar"); color: q.t.accentText; font.family: q.t.monoFamily; font.pixelSize: q.t.px(20) }
       }
       ColumnLayout {
         spacing: 0

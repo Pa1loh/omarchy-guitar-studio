@@ -32,7 +32,7 @@ FocusScope {
     return mouse.pressed ? t.pressed : (mouse.containsMouse ? t.surfaceRaised : t.alpha(t.text, 0.05))
   }
   readonly property color ink: (armed || variant === "danger" || variant === "primary" || (variant === "toggle" && checked))
-                               ? t.onAccent : t.text
+                               ? t.accentText : t.text
 
   Rectangle {
     id: bg

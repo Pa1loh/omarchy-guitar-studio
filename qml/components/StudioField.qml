@@ -12,7 +12,7 @@ B.TextField {
   color: t.text
   placeholderTextColor: t.textFaint
   selectionColor: t.accent
-  selectedTextColor: t.onAccent
+  selectedTextColor: t.accentText
   font.family: t.sansFamily
   font.pixelSize: t.fontMd
   background: Rectangle {

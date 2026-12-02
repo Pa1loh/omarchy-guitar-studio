@@ -17,7 +17,7 @@ Rectangle {
     id: lab
     anchors.centerIn: parent
     text: b.text.toUpperCase()
-    color: b.solid ? b.t.onAccent : b.tone
+    color: b.solid ? b.t.accentText : b.tone
     font.family: b.t.sansFamily
     font.pixelSize: b.t.fontXs
     font.weight: Font.Bold

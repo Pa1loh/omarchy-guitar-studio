@@ -16,7 +16,7 @@ FocusScope {
   implicitHeight: large ? t.px(52) : t.controlHeight
   implicitWidth: row.implicitWidth + t.s1 * 2
 
-  function idx() { for (var i = 0; i < model.length; i++) if (model[i].key === current) return i; return -1 }
+  function idx() { for (let i = 0; i < model.length; i++) if (model[i].key === current) return i; return -1 }
   Keys.onLeftPressed: { var i = idx(); if (i > 0) selected(model[i - 1].key) }
   Keys.onRightPressed: { var i = idx(); if (i < model.length - 1) selected(model[i + 1].key) }
 
@@ -56,7 +56,7 @@ FocusScope {
               text: modelData.icon || ""
               font.family: s.t.monoFamily
               font.pixelSize: s.large ? s.t.fontLg : s.t.fontMd
-              color: seg.on ? s.t.onAccent : s.t.textDim
+              color: seg.on ? s.t.accentText : s.t.textDim
               anchors.verticalCenter: parent.verticalCenter
             }
             Text {
@@ -64,7 +64,7 @@ FocusScope {
               font.family: s.t.sansFamily
               font.pixelSize: s.large ? s.t.fontMd : s.t.fontSm
               font.weight: seg.on ? Font.Bold : Font.Medium
-              color: seg.on ? s.t.onAccent : s.t.text
+              color: seg.on ? s.t.accentText : s.t.text
               anchors.verticalCenter: parent.verticalCenter
             }
           }
@@ -74,7 +74,7 @@ FocusScope {
             text: modelData.hint || ""
             font.family: s.t.sansFamily
             font.pixelSize: s.t.fontXs
-            color: seg.on ? s.t.alpha(s.t.onAccent, 0.8) : s.t.textFaint
+            color: seg.on ? s.t.alpha(s.t.accentText, 0.8) : s.t.textFaint
           }
         }
         MouseArea {

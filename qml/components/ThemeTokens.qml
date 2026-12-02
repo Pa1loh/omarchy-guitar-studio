@@ -45,7 +45,7 @@ QtObject {
   readonly property color accent: studio ? "#a66bff" : omarchyAccent
   readonly property color accentStrong: studio ? "#c49bff" : Qt.lighter(omarchyAccent, 1.15)
   readonly property color accentSoft: alpha(accent, 0.16)
-  readonly property color onAccent: luminance(accent) > 0.6 ? "#101014" : "#ffffff"
+  readonly property color accentText: luminance(accent) > 0.6 ? "#101014" : "#ffffff"
 
   readonly property color ok: studio ? "#3ddc97" : "#4ec98a"
   readonly property color warn: studio ? "#ffb547" : "#e5b45a"

@@ -15,7 +15,7 @@ ColumnLayout {
   readonly property var pendingForSlot: app.overlay[app.slot] || ({})
   property string focusKey: ""
   readonly property var focusParam: {
-    for (var i = 0; i < app.params.length; i++) if (app.params[i].key === focusKey) return app.params[i]
+    for (let i = 0; i < app.params.length; i++) if (app.params[i].key === focusKey) return app.params[i]
     return null
   }
 
