@@ -28,3 +28,22 @@ jobs:
         run: |
           python -c "import json;m=json.load(open('manifest.json'));assert m['schemaVersion']==1 and m['entryPoints']['barWidget']"
           test -z "$(find . -path ./.git -prune -o -type l -print)"
+
+  qml:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed qt6-declarative nodejs git ttf-dejavu >/dev/null
+      - uses: actions/checkout@v4
+      - name: Logic unit tests (node)
+        run: node --test tests/qml/
+      - name: Component interaction tests (qmltestrunner)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: /usr/lib/qt6/bin/qmltestrunner -input tests/qml
+      - name: qmllint (components + views; Quickshell-only files are skipped)
+        run: |
+          cd qml
+          /usr/lib/qt6/bin/qmllint -I . components/*.qml views/*.qml 2> lint.txt || true
+          cat lint.txt
+          ! grep -E "^(Warning|Error)" lint.txt | grep -v -i "unqualified"
