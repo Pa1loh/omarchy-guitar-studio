@@ -150,6 +150,35 @@ def analyse(ref, mic, n_expected: int, min_conf: float = 8.0) -> dict:
     return res
 
 
+def early_check(ref, mic, n_expected: int, min_conf: float = 8.0) -> str | None:
+    """Look at the bursts whose search window is already complete, *while the test is running*.
+
+    'lost'   - bursts were heard and then the two most recent complete ones were not: the speaker
+               may have dropped audio -> stop now instead of playing the remaining bursts;
+    'silent' - none of the first three bursts reached the microphone -> stop (nothing to measure;
+               the volume is never raised to compensate).
+    """
+    tpl = chirp()
+    maxlag = int(MAX_LAG_S * RATE)
+    on = onsets(ref, n_expected)
+    heard = []
+    for k, o in enumerate(on):
+        end = o + maxlag + tpl.size
+        if k + 1 < len(on):
+            end = min(end, on[k + 1])
+        if end > mic.size:
+            break  # window not complete yet
+        w = mic[o:end]
+        if w.size < tpl.size + 10:
+            break
+        heard.append(_peak(_xcorr(w, tpl))[1] >= min_conf)
+    if len(heard) >= 3 and not any(heard[:3]):
+        return "silent"
+    if any(heard) and len(heard) >= 3 and not any(heard[-2:]) and heard.index(True) < len(heard) - 2:
+        return "lost"
+    return None
+
+
 def stats(xs: list[float]) -> dict | None:
     if not xs:
         return None
@@ -203,7 +232,8 @@ def _nominal(sink: pw.Node, mic: pw.Node, objs) -> dict:
 
 # ---------------------------------------------------------------------------- measurement
 def measure(sink_name: str, mic_name: str, *, confirmed: bool, bursts: int = 10, volume: float = 15.0,
-            quantum: int = 256, cfg: dict | None = None, save: bool = True, label: str | None = None) -> dict:
+            quantum: int = 256, cfg: dict | None = None, save: bool = True, label: str | None = None,
+            job=None) -> dict:
     if np is None:
         raise LabError("python-numpy is required for the Latency Lab")
     if not confirmed:
@@ -222,6 +252,8 @@ def measure(sink_name: str, mic_name: str, *, confirmed: bool, bursts: int = 10,
     paths.ensure(paths.RUNTIME)
     wav = paths.RUNTIME / "lab-signal.wav"
     write_wav(wav, sig)
+    if job:
+        job.check()  # a cancelled job never starts a new recording/playback
     lat = f"{int(quantum)}/{RATE}"
     common = f"node.autoconnect=false node.dont-reconnect=true node.latency={lat}"
     rec = subprocess.Popen(["pw-record", "--raw", "--format", "f32", "--rate", str(RATE), "--channels", "2",
@@ -231,11 +263,13 @@ def measure(sink_name: str, mic_name: str, *, confirmed: bool, bursts: int = 10,
     reader = threading.Thread(target=lambda: [chunks.append(b) for b in iter(lambda: rec.stdout.read(4096), b"")],
                               daemon=True)
     reader.start()
-    play = None
-    aborted, probe = None, {}
+    play = t = None
+    aborted, probe, early = None, {}, None
     paths.log("lab.start", transport=sink.transport, codec=sink.codec, volume=vol, quantum=quantum, bursts=bursts)
     try:
         _wait_node(REC, rec)
+        if job:
+            job.check()
         play = subprocess.Popen(["pw-play", "--volume", f"{vol / 100:.3f}", "-P",
                                  f"node.name={PLAY} media.role=Music {common}", str(wav)],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -252,17 +286,38 @@ def measure(sink_name: str, mic_name: str, *, confirmed: bool, bursts: int = 10,
             probe["graph"] = pw.node_latency(PLAY)
             probe["xruns"] = pw.xruns([PLAY, REC, sink.name])
         t = threading.Timer(max(1.0, dur - 2.2), sample)
+        t.daemon = True  # never keeps a cancelled process alive
         t.start()
         deadline = time.monotonic() + dur + 3
+        next_check = time.monotonic() + 1.0
         while play.poll() is None and time.monotonic() < deadline:
+            if job and job.cancelled():
+                play.kill()
+                aborted = "cancelled by PANIC"
+                break
             if not pw.find(sink.name):
                 aborted = "output disappeared during the test"
                 play.kill()
                 break
-            time.sleep(0.25)
+            if time.monotonic() >= next_check:  # acoustic loss: stop as early as possible
+                next_check = time.monotonic() + 0.5
+                data = b"".join(list(chunks))
+                live = np.frombuffer(data[: len(data) // 8 * 8], dtype="<f4").reshape(-1, 2)
+                state = early_check(live[:, 0].astype(float), live[:, 1].astype(float), bursts) if live.size else None
+                if state:
+                    play.kill()
+                    early = state
+                    aborted = ("speaker stopped being heard (two consecutive bursts missed) - stopped early"
+                               if state == "lost" else
+                               "the microphone did not hear the first bursts - stopped (move the mic closer or "
+                               "raise its gain; the test volume is never raised automatically)")
+                    break
+            time.sleep(0.1)
         t.join(5)
         time.sleep(0.3)
     finally:
+        if t is not None:
+            t.cancel()
         for p in (play, rec):
             if p and p.poll() is None:
                 p.terminate()
@@ -278,7 +333,7 @@ def measure(sink_name: str, mic_name: str, *, confirmed: bool, bursts: int = 10,
            "transport": sink.transport, "codec": sink.codec, "output": sink.description,
            "microphone": mic.description, "volume_percent": vol, "quantum_requested": quantum,
            "graph_measured": probe.get("graph"), "xruns": probe.get("xruns"), "bursts_sent": bursts,
-           "aborted": aborted,
+           "aborted": aborted, "early_stop": early,
            "what_is_measured": "acoustic output latency: player node -> speaker -> air -> microphone -> graph "
                                "(includes the microphone capture path)"}
     if raw.shape[0]:
@@ -287,7 +342,9 @@ def measure(sink_name: str, mic_name: str, *, confirmed: bool, bursts: int = 10,
     objs = pw.dump()
     res["nominal"] = _nominal(sink, mic, objs)
     res["cube_e2e_estimate"] = cube_estimate(res, quantum, objs)
-    if res.get("audio_lost_suspected") or aborted:
+    if early == "lost":
+        res["audio_lost_suspected"] = True
+    if res.get("audio_lost_suspected") or (aborted and early != "silent" and aborted != "cancelled by PANIC"):
         paths.log("jbl.incident", during="latency-lab", transport=sink.transport, codec=sink.codec,
                   reason=aborted or "bursts stopped being heard")
         res["incident"] = "test stopped/flagged: the speaker may have lost audio. Do not repeat; check the speaker."
@@ -365,7 +422,7 @@ QUANTA = (64, 128, 256, 512)
 
 
 def optimize(mic_name: str, *, confirmed: bool, cfg: dict, bursts: int = 6, volume: float = 12.0,
-             quanta=QUANTA, progress=None) -> dict:
+             quanta=QUANTA, progress=None, job=None) -> dict:
     """Try every codec the JBL offered x every quantum; keep the fastest *stable* combination.
 
     Stable = all bursts heard (at most one miss), no xrun on the lab nodes, jitter std <= 3 ms and
@@ -383,6 +440,8 @@ def optimize(mic_name: str, *, confirmed: bool, cfg: dict, bursts: int = 6, volu
     for codec in offered:
         if not codec:
             continue
+        if job:
+            job.check()
         if transport.candidates()["bluetooth"] and transport.candidates()["bluetooth"].codec != codec:
             sw = bluetooth.set_codec(codec)
             if not sw["confirmed"]:
@@ -397,14 +456,16 @@ def optimize(mic_name: str, *, confirmed: bool, cfg: dict, bursts: int = 6, volu
                 return {"aborted": "Bluetooth sink disappeared - optimization stopped", "runs": runs}
             if progress:
                 progress(f"{codec} @ {q}")
+            if job:
+                job.check()
             r = measure(bt.name, mic_name, confirmed=True, bursts=bursts, volume=volume, quantum=q, cfg=cfg,
-                        label=f"optimize {codec} q{q}")
+                        label=f"optimize {codec} q{q}", job=job)
             r["stable"] = is_stable(r, bursts)
             runs.append({"codec": codec, "quantum": q, "stable": r["stable"], "latency_ms": r.get("latency_ms"),
                          "detected": r.get("detected"), "xruns": r.get("xruns"), "file": r.get("file"),
                          "graph_measured": r.get("graph_measured")})
             if r.get("aborted") or r.get("audio_lost_suspected"):
-                return {"aborted": r.get("incident"), "runs": runs}
+                return {"aborted": r.get("incident") or r.get("aborted"), "runs": runs}
     stable = [x for x in runs if x.get("stable")]
     best = min(stable, key=lambda x: (x["latency_ms"]["median"], x["latency_ms"]["p95"]), default=None)
     out = {"runs": runs, "best": best, "verdict": verdict(best["latency_ms"]["median"] if best else None)}
@@ -421,7 +482,7 @@ def optimize(mic_name: str, *, confirmed: bool, cfg: dict, bursts: int = 6, volu
 
 
 def benchmark(mic_name: str, *, confirmed: bool, cfg: dict, bursts: int = 10, volume: float = 12.0,
-              quantum: int | None = None) -> dict:
+              quantum: int | None = None, job=None) -> dict:
     """Same test on every JBL transport present right now (USB-C and/or Bluetooth)."""
     from ..jbl import transport
     if not confirmed:
@@ -432,12 +493,14 @@ def benchmark(mic_name: str, *, confirmed: bool, cfg: dict, bursts: int = 10, vo
         if not node:
             out[kind] = {"available": False}
             continue
+        if job:
+            job.check()
         r = measure(node.name, mic_name, confirmed=True, bursts=bursts, volume=volume, quantum=q, cfg=cfg,
-                    label=f"benchmark {kind}")
+                    label=f"benchmark {kind}", job=job)
         out[kind] = {"available": True, "codec": r.get("codec"), "latency_ms": r.get("latency_ms"),
                      "detected": r.get("detected"), "stable": is_stable(r, bursts), "file": r.get("file"),
                      "verdict": verdict((r.get("latency_ms") or {}).get("median"))}
         if r.get("aborted") or r.get("audio_lost_suspected"):
-            out["aborted"] = r.get("incident")
+            out["aborted"] = r.get("incident") or r.get("aborted")
             break
     return {"quantum": q, "results": out}
