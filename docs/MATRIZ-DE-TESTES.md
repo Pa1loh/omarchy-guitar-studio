@@ -1,6 +1,6 @@
 # Matriz de testes e funcionalidades
 
-Data: 2026-12-02 · v0.2.0 · Omarchy 4.5.0 · PipeWire 1.6.9 · WirePlumber 0.5.18 · Quickshell 0.3.2 · Python 3.14
+Data: 2026-12-02 · v0.3.0 · Omarchy 4.5.0 · PipeWire 1.6.9 · WirePlumber 0.5.18 · Quickshell 0.3.2 · Python 3.14
 
 **Hardware durante o desenvolvimento:** o Cube Baby e a JBL Boombox 4 **não estavam conectados** ao
 USB. Por isso nenhuma linha abaixo diz "testado no pedal real" ainda. Testes de áudio foram feitos no
@@ -53,9 +53,12 @@ IR de reverb com norma L1 ≤ 1), parser MIDI, afinador (E2/A2/G3/E4 ±1 %), med
 | Backing tracks / metrônomo | sim | — | ⏳ | — |
 | Automação por timestamp | sim | unitário | ⏳ | — |
 | AI Tone Studio | sim | ✅ CLI | ⏳ escuta | aproximação |
-| Plugin QML carrega no Omarchy | sim | ✅ (sem erros no log do shell) | — | — |
-| Navegação por teclado | sim | parcial (abas via IPC) | ⏳ uso | — |
-| Cores do tema | sim | ✅ (screenshots) | — | — |
+| Plugin QML carrega no Omarchy (v0.3 Quick Panel + janela Studio) | sim | ✅ sem erros no log do shell; 6 telas capturadas em 1320×860 e 980×640 | ✅ pedal real exibido (estado estimado) | — |
+| Modo demo (studio/offline/error/lab) | sim | ✅ capturas rotuladas "DEMO DATA" | — | dados ilustrativos, não medições |
+| Testes de interação QML (qmltestrunner) e lógica (node) | sim | ✅ 10 + 9 testes, CI | — | — |
+| Navegação por teclado | sim | ✅ testes de componente (knob, botões, segmented); atalhos Ctrl+1…6 | ⏳ uso diário | — |
+| Cores do tema (Omarchy e Studio roxo) | sim | ✅ (screenshots) | — | trocar tema do Omarchy em tempo real ⏳ |
+| `ui-state` com PipeWire indisponível | sim | ✅ unitário: degrada por seção | — | — |
 | Instalação idempotente / desinstalação | sim | ✅ instalado 4× | — | — |
 | CPU/RAM | — | 125 µs DSP; supervisor Python ocioso em sleep | — | — |
 | Seletor USB-C / Bluetooth / Auto | sim | ✅ sinks virtuais: troca, 0 duplicados, failover e retorno | ⏳ | — |
