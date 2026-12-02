@@ -26,6 +26,7 @@ SLOT_SIZE = 16
 SLOTS = ("A", "B", "C")
 IR_SLOTS = 8
 IR_SECTOR = 0x1000
+READ_RETRIES = 2
 SMALL_BLOCK_CHIPS = {0x76DF, 0x4F06, 0x272E, 0x5032, 0x4FCE, 0x2792, 0x4E3E, 0x4EA2, 0x4F09, 0x272F, 0x4E3F}
 MEDIUM_BLOCK_CHIPS = {0x2733, 0x29E5, 0x2A49}
 
@@ -75,12 +76,14 @@ class FlashInfo:
 
 
 class CubeBaby:
-    def __init__(self, transport, log=None):
+    def __init__(self, transport, log=None, journal=None):
         self.t = transport
+        self.journal = journal  # livestate.Journal: the live RAM is write-only on real hardware
         self.log = log  # callable(direction, frame) for the command history
         self.block = 0x80  # smallest block until the chip id is known
         self.info: FlashInfo | None = None
         self.variant: Variant | None = None
+        self.retries = 0  # dropped read replies that were re-sent (diagnostics)
 
     # -- transport -----------------------------------------------------------------
     def transact(self, sysex: bytes, expect: int, timeout: float = 2.0) -> p.Frame:
@@ -176,13 +179,29 @@ class CubeBaby:
         out = bytearray()
         while length > 0:
             n = min(length, self.block - p.READ_OVERHEAD)
-            fr = self.transact(p.read(bank, addr, n), p.CMD_READ)
+            fr = self._read_block(bank, addr, n)
             if fr.data[:8] != p.mem_header(bank, addr, n) or len(fr.data) - 8 != n:
                 raise PedalError("unexpected read reply")
             out += fr.data[8:]
             addr += n
             length -= n
         return bytes(out)
+
+    def _read_block(self, bank: int, addr: int, n: int) -> p.Frame:
+        """One 0x23 read.  Reads are idempotent, so a dropped reply is retried (never writes).
+
+        Observed on the real Cube Baby (chip 0x4F06, 2026-12-02): during long sequential IR reads a
+        reply occasionally never arrives (twice at sector offset 0xA98); the same read succeeds
+        immediately when re-sent."""
+        for attempt in range(READ_RETRIES + 1):
+            try:
+                return self.transact(p.read(bank, addr, n), p.CMD_READ, timeout=1.0 if attempt < READ_RETRIES else 2.0)
+            except NoResponse:
+                if attempt == READ_RETRIES:
+                    raise
+                self.retries += 1
+                time.sleep(0.05)
+        raise NoResponse("unreachable")
 
     def read(self, bank: int, addr: int, length: int) -> bytes:
         self._check_read(bank, addr, length)
@@ -213,9 +232,22 @@ class CubeBaby:
             raise PedalError("unknown pedal variant: parameter editing is disabled (read-only mode)")
         return self.variant
 
+    def read_live_ram(self) -> bytes:
+        """Raw read of the live region (diagnostics only: returns zeros on the real Cube Baby)."""
+        return self.read(PRESET_BANK, p.LIVE_BIT, 3 * SLOT_SIZE)
+
     def read_presets(self, live: bool = False) -> bytes:
-        base = p.LIVE_BIT if live else 0
-        return self.read(PRESET_BANK, base, 3 * SLOT_SIZE)
+        """Persistent presets, or the *estimated* live image (saved + journal) when ``live``."""
+        raw = self.read(PRESET_BANK, 0, 3 * SLOT_SIZE)
+        if not live or not self.journal or not self.journal.slots:
+            return raw
+        v = self._need_variant()
+        out = bytearray(raw)
+        for i, s in enumerate(SLOTS):
+            edits = self.journal.slots.get(s)
+            if edits:
+                out[i * SLOT_SIZE:(i + 1) * SLOT_SIZE] = v.encode_slot(edits, raw[i * SLOT_SIZE:(i + 1) * SLOT_SIZE])
+        return bytes(out)
 
     def presets(self, live: bool = False) -> dict:
         v = self._need_variant()
@@ -228,6 +260,8 @@ class CubeBaby:
         from .variants import clamp
         val = clamp(prm, value)
         self.write(PRESET_BANK, p.LIVE_BIT + slot_index(slot) * SLOT_SIZE + prm.offset, bytes([val]))
+        if self.journal is not None:  # only after the pedal acknowledged the write
+            self.journal.record(SLOTS[slot_index(slot)], key, val)
         return val
 
     def save_presets(self, raw: bytes, *, confirmed: bool) -> None:
@@ -236,6 +270,8 @@ class CubeBaby:
         self.write(PRESET_BANK, 0, raw, persistent_ok=confirmed)
         if self.read(PRESET_BANK, 0, len(raw)) != raw:
             raise PedalError("read-back verification failed")
+        if self.journal is not None:  # saved == live for every slot now
+            self.journal.clear()
 
     # -- loopback -------------------------------------------------------------------
     def loopback(self) -> bool:

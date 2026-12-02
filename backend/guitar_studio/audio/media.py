@@ -101,7 +101,15 @@ def _output(cfg: dict, output: str | None) -> str | None:
     return j.name if j else None  # None -> PipeWire default sink (global output is not changed)
 
 
+def _not_after_panic(started: float) -> None:
+    """A PANIC that happened while this command was preparing (e.g. rendering the click track) wins."""
+    from .. import jobs
+    if jobs.cancel_epoch() >= started:
+        raise jobs.Cancelled("playback not started: PANIC was pressed")
+
+
 def backing_play(cfg: dict, file: str, volume: float | None = None, output: str | None = None) -> dict:
+    started = time.time()
     if not Path(file).is_file():
         raise FileNotFoundError(file)
     backing_stop()
@@ -110,6 +118,7 @@ def backing_play(cfg: dict, file: str, volume: float | None = None, output: str 
     tgt = _output(cfg, output)
     if tgt:
         args += ["--target", tgt]
+    _not_after_panic(started)
     proc = subprocess.Popen(args + [file], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     st = {"pid": proc.pid, "file": file, "volume": vol, "output": tgt, "started": time.time()}
     _save(BACK_STATE, st)
@@ -169,6 +178,7 @@ def click_track(bpm: float, beats: int = 4, bars: int = 64, accent: bool = True)
 
 
 def metronome_start(cfg: dict, bpm: float, beats: int = 4, volume: float | None = None, output=None) -> dict:
+    started = time.time()
     if not 20 <= bpm <= 300:
         raise ValueError("bpm must be between 20 and 300")
     metronome_stop()
@@ -178,6 +188,7 @@ def metronome_start(cfg: dict, bpm: float, beats: int = 4, volume: float | None 
     tgt = _output(cfg, output)
     if tgt:
         args += ["--target", tgt]
+    _not_after_panic(started)
     proc = subprocess.Popen(args + [str(wav)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     _save(METRO_STATE, {"pid": proc.pid, "bpm": bpm, "beats": beats, "volume": vol})
     return {"running": True, "bpm": bpm, "beats": beats, "volume": vol}

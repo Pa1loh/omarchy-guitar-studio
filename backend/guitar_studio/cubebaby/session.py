@@ -53,6 +53,7 @@ def locate() -> dict:
 def open_pedal(connect: bool = True):
     mock = _mock_variant()
     log, fh = _history_logger()
+    loc = None
     if mock:
         from .mock import MockPedal
         from .variants import BY_KEY
@@ -74,7 +75,8 @@ def open_pedal(connect: bool = True):
         except OSError as e:
             fh.close()
             raise NotConnected(f"cannot open {loc['rawmidi']} (in use by another program?): {e}") from e
-    pedal = CubeBaby(transport, log=log)
+    from .livestate import Journal, instance_key
+    pedal = CubeBaby(transport, log=log, journal=Journal(instance_key(loc if not mock else {"present": True, "mock": True})))
     try:
         if connect:
             pedal.connect()
@@ -96,7 +98,8 @@ def backup(pedal: CubeBaby, include_irs: bool = True, label: str = "manual") -> 
         files[name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
     put("presets-persistent.bin", pedal.read_presets(live=False))
-    put("presets-live.bin", pedal.read_presets(live=True))
+    put("live-ram-raw.bin", pedal.read_live_ram())  # zeros on real hardware (write-only region)
+    put("presets-estimated-live.bin", pedal.read_presets(live=True))
     put("loopback.bin", bytes([1 if pedal.loopback() else 0]))
     if include_irs:
         put("irs.bin", b"".join(pedal.read_ir_slot(i) for i in range(8)))

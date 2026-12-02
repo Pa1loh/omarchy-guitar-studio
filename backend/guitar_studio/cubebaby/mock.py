@@ -1,7 +1,8 @@
 """Simulated Cube Baby for CI and offline development.
 
 Behaves like the documented protocol: identify, status, flash info at bank 0 @ 0x2100,
-presets at bank 5, live RAM mirror at bank 5 | 0x80000000, loopback at bank 0 @ 0x3000,
+presets at bank 5, live RAM at bank 5 | 0x80000000 (write-only: reads return zeros, exactly
+like the real pedal - see livestate.py), loopback at bank 0 @ 0x3000,
 IR sectors at 0x69000 + n*0x1000.  It answers only documented commands.
 """
 from __future__ import annotations
@@ -108,6 +109,8 @@ class MockPedal:
             if buf is None:
                 return p.encode(p.CMD_ACK, b"\x01")
             off = addr - base
+            if buf is self.live:  # real hardware: the live region reads back as zeros
+                return p.encode(p.CMD_READ, fr.data[:8] + bytes(length))
             return p.encode(p.CMD_READ, fr.data[:8] + bytes(buf[off:off + length]))
         if fr.cmd == p.CMD_WRITE:
             bank, addr, length = p.parse_mem_header(fr.data)

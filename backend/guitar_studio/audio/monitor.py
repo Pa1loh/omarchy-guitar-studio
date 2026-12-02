@@ -131,17 +131,25 @@ def start(cfg: dict, input_name=None, output_name=None, volume=None, latency=Non
     env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get("PYTHONPATH", "")
     paths.ensure(paths.STATE)
     log = open(paths.STATE / "supervisor.log", "a")
-    proc = subprocess.Popen(args, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline:
-        st = read_state()
-        if st and st.get("phase") in ("running", "error"):
-            if st["phase"] == "error":
-                raise MonitorError(st.get("error", "supervisor failed"))
-            return st
-        if proc.poll() is not None:
-            raise MonitorError("supervisor exited early; see `guitar-studio logs`")
-        time.sleep(0.1)
+    from .. import jobs
+    with jobs.job("monitor-start") as job:
+        job.check()
+        proc = subprocess.Popen(args, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                job.check()
+                st = read_state()
+                if st and st.get("phase") in ("running", "error"):
+                    if st["phase"] == "error":
+                        raise MonitorError(st.get("error", "supervisor failed"))
+                    return st
+                if proc.poll() is not None:
+                    raise MonitorError("supervisor exited early; see `guitar-studio logs`")
+                time.sleep(0.1)
+        except jobs.Cancelled:
+            proc.send_signal(signal.SIGUSR1)  # the supervisor mutes and tears down (it also sees the epoch)
+            raise
     return read_state() or {"phase": "starting", "pid": proc.pid}
 
 
@@ -200,6 +208,7 @@ class Supervisor:
         self.proc: subprocess.Popen | None = None
         self.linked = False
         self.flags = {"hup": False, "term": False, "panic": False, "reroute": False}
+        self.born = time.time()  # a PANIC recorded after this moment stops us even if the signal was missed
         self.state = {"pid": os.getpid(), "input": input_name, "output": output_name,
                       "target_volume": volume, "volume": 0.0, "latency_requested": latency,
                       "phase": "starting", "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -329,10 +338,15 @@ class Supervisor:
             self.connect()
             self.save(phase="running")
             paths.log("monitor.start", input=self.input, output=self.output, volume=self.target, latency=self.latency)
-            self.ramp_to(self.target)
+            if self.panicked():  # PANIC while we were starting: never ramp up
+                self.flags["panic"] = True
+            else:
+                self.ramp_to(self.target)
             self.save()
             last_check = 0.0
             while True:
+                if self.panicked():
+                    self.flags["panic"] = True
                 if self.flags["panic"]:
                     self.teardown(panic=True)
                     paths.log("monitor.panic")
@@ -364,6 +378,10 @@ class Supervisor:
             time.sleep(1)
         finally:
             STATE.unlink(missing_ok=True)
+
+    def panicked(self) -> bool:
+        from .. import jobs
+        return jobs.cancel_epoch() >= self.born
 
     def watch(self):
         """Hotplug: drop to silence when a device goes away, re-link (from 0, ramped) when it returns."""
