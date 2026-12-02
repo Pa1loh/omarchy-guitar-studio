@@ -1,0 +1,30 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install numpy
+      - name: Unit tests (simulated pedal)
+        run: PYTHONPATH=backend python -m unittest discover -s tests -t . -v
+      - name: CLI smoke test without hardware
+        env:
+          OGS_MOCK_PEDAL: guitar
+        run: |
+          bin/guitar-studio --help
+          bin/guitar-studio pedal info --json
+          bin/guitar-studio tone generate "Metallica - Enter Sandman" --json
+          bin/guitar-studio pedal save --json && exit 1 || true
+      - name: Param map is up to date
+        run: python scripts/gen-param-map.py && git diff --exit-code docs/MAPA-DE-PARAMETROS.md
+      - name: Manifest sanity
+        run: |
+          python -c "import json;m=json.load(open('manifest.json'));assert m['schemaVersion']==1 and m['entryPoints']['barWidget']"
+          test -z "$(find . -path ./.git -prune -o -type l -print)"
