@@ -44,6 +44,9 @@ DEFAULTS = {
     "fx": {},                 # Linux effect chain settings
     "amp_type_labels": {},    # user labels for Cube Baby TYPE values, e.g. {"3": "crunch"}
     "simulate_pedal": None,   # "guitar"/"ac": simulated pedal for demos/CI (shown as simulated)
+    "slot_names": {},         # user names for preset slots A/B/C (the pedal stores no names)
+    "ui_theme": "omarchy",    # "omarchy" (follow the Omarchy theme) | "studio" (purple demo theme)
+    "demo_mode": None,        # None | "studio" | "offline" | "error" | "lab": labelled demo data, no hardware actions
     "mqtt": {"enabled": False, "host": "localhost", "topic": "omarchy/guitar-studio"},
 }
 
