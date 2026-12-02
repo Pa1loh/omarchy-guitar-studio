@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Omarchy Guitar Studio CLI launcher (resolves its own install location).
+set -euo pipefail
+src="${BASH_SOURCE[0]}"
+while [[ -L $src ]]; do src="$(readlink -f "$src")"; done
+root="$(cd "$(dirname "$src")/.." && pwd)"
+export PYTHONPATH="$root/backend${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m guitar_studio "$@"
